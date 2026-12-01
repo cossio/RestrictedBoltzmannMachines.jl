@@ -16,7 +16,7 @@ using RestrictedBoltzmannMachines: BinaryRBM
 using RestrictedBoltzmannMachines: free_energy
 using RestrictedBoltzmannMachines: initialize!
 using RestrictedBoltzmannMachines: log_pseudolikelihood
-using RestrictedBoltzmannMachines: pcd!
+using RestrictedBoltzmannMachines: train!
 using RestrictedBoltzmannMachines: sample_v_from_v
 using Statistics: mean
 using Statistics: std
@@ -85,7 +85,7 @@ PCD maintains a set of persistent Markov chains (fantasy particles)
 across training iterations, which provides a better estimate of
 the model distribution's gradient than standard CD.
 
-See the [Training](@ref training) page for the full list of `pcd!` arguments; here we
+See the [Training](@ref training) page for the full list of `train!` arguments; here we
 use `iters`, `batchsize`, and a `callback` for logging.
 
 We monitor training progress using the **pseudolikelihood**, a tractable
@@ -104,7 +104,7 @@ println("log(PL) = ", mean(@time log_pseudolikelihood(rbm, train_x)))
 batchsize = 256
 iters = 10000
 history = MVHistory()
-@time pcd!(
+@time train!(
     rbm, train_x; iters, batchsize,
     callback = function (; iter, _...)
         if iszero(iter % 100)

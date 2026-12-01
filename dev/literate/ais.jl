@@ -19,7 +19,7 @@ import Makie
 import CairoMakie
 using Statistics: mean, std, middle
 using LogStatFunctions: logmeanexp
-using RestrictedBoltzmannMachines: Binary, BinaryRBM, initialize!, pcd!,
+using RestrictedBoltzmannMachines: Binary, BinaryRBM, initialize!, train!,
     aise, raise, sample_v_from_v
 
 # ## Training
@@ -34,7 +34,7 @@ nothing #hide
 
 rbm = BinaryRBM(Float, (28, 28), 128)
 initialize!(rbm, train_x)
-@time pcd!(rbm, train_x; iters = 10000, batchsize = 128)
+@time train!(rbm, train_x; iters = 10000, batchsize = 128)
 nothing #hide
 
 #=
