@@ -9,6 +9,8 @@ using Statistics: mean
 using Random: bitrand
 using Adapt: adapt
 using JLArrays: JLArray, JLArrays
+import KernelAbstractions
+import SpecialFunctions
 using FillArrays: Trues
 import RestrictedBoltzmannMachines as RBMs
 using RestrictedBoltzmannMachines: RBM, CenteredRBM, StandardizedRBM, BinaryRBM,
@@ -29,6 +31,31 @@ JLArrays.allowscalar(false)
 # the Random stdlib's `rand!(A)` skips the two-arg method that GPUArrays implements
 # GPU-friendly, falling into a scalar-indexing loop. Emulate the CUDA.jl overload here.
 Random.rand!(A::JLArray) = Random.rand!(Random.default_rng(), A)
+
+# JLArrays ≥ 0.5 compiles its kernels for a device (POCL), like CUDA.jl, instead of calling
+# them as host code. CUDA.jl compiles `SpecialFunctions.erfcx` to a device intrinsic, which
+# the ReLU layers need (also through `logerfc` and `logerfcx`). POCL provides `erfc` but not
+# `erfcx`, and rejects the C library call of the host method. Emulate the CUDA.jl override.
+@static if pkgversion(JLArrays) ≥ v"0.5"
+    # erfcx(x) = exp(x^2) erfc(x), continued for large x, where `erfc` underflows, by Laplace's
+    # fraction √π erfcx(x) = 1 / (x + (1/2) / (x + (2/2) / (x + (3/2) / (x + ...)))). Within
+    # 1e-14 (relative) of the host `erfcx`.
+    function device_erfcx(x::Float64)
+        y = abs(x)
+        if y < 3
+            r = exp(y^2) * SpecialFunctions.erfc(y)
+        else
+            t = y
+            for k in 30:-1:1
+                t = y + k / 2t
+            end
+            r = inv(sqrt(π) * t)
+        end
+        return x < 0 ? 2exp(y^2) - r : r # reflection: erfcx(-x) = 2exp(x^2) - erfcx(x)
+    end
+    Base.Experimental.@overlay KernelAbstractions.POCL.method_table SpecialFunctions.erfcx(x::Float64) = device_erfcx(x)
+    Base.Experimental.@overlay KernelAbstractions.POCL.method_table SpecialFunctions.erfcx(x::Float32) = Float32(device_erfcx(Float64(x)))
+end
 
 const N = (3, 2) # visible site grid
 const Q = 4 # Potts classes
