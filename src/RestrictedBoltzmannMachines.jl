@@ -58,6 +58,7 @@ include("centered.jl")
 
 include("train/train.jl")
 include("train/cd.jl")
+include("train/pcd.jl")
 include("train/cossim.jl")
 include("train/ptt.jl")
 
