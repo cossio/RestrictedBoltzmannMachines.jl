@@ -99,7 +99,7 @@ rescale_hidden_activations!(rbm::CenteredRBM) = rescale_weights!(rbm)
 
 A [`CenteredRBM`](@ref) whose offsets are also lazy zeros (`FillArrays.Zeros`, usually
 `Falses`), so it is equivalent to the plain `RBM` with the same layers and weights.
-[`pcd!`](@ref) trains a plain `RBM` through it.
+[`train!`](@ref) trains a plain `RBM` through it.
 """
 const PlainStandardizedRBM{V, H, W} = StandardizedRBM{V, H, W, <:Zeros, <:Zeros, <:Ones, <:Ones}
 

@@ -23,7 +23,7 @@ using RestrictedBoltzmannMachines: interaction_energy
 using RestrictedBoltzmannMachines: mean_h_from_v
 using RestrictedBoltzmannMachines: mean_v_from_h
 using RestrictedBoltzmannMachines: mirror
-using RestrictedBoltzmannMachines: pcd!
+using RestrictedBoltzmannMachines: train!, PCD
 using RestrictedBoltzmannMachines: sample_h_from_h
 using RestrictedBoltzmannMachines: sample_h_from_v
 using RestrictedBoltzmannMachines: unstandardize
@@ -155,7 +155,7 @@ end
     @test rbm.offset_h ≈ vec(mean(train_h; dims = 2))
     @test norm(mean(inputs_h_from_v(rbm, train_x); dims = 2)) < 1.0e-6
 
-    pcd!(rbm, train_x; batchsize = 1024, iters = 100)
+    train!(rbm, train_x; batchsize = 1024, iters = 100)
     @test rbm.offset_v ≈ dropdims(mean(train_x; dims = 3); dims = 3)
     train_h = mean_h_from_v(rbm, train_x)
     @test rbm.offset_h ≈ vec(mean(train_h; dims = 2)) rtol = 0.1
@@ -206,13 +206,12 @@ end
     initial_offset_h = Ref{Any}()
     seen = Ref(false)
 
-    pcd!(
+    train!(
         rbm,
-        data;
+        data, PCD(; steps = 0);
         wts,
         batchsize = 2,
         iters = 1,
-        steps = 0,
         damping = 0,
         callback = (; rbm, iter, kwargs...) -> begin
             if iter == 1 && !seen[]

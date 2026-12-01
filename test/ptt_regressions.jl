@@ -1,5 +1,5 @@
 #= Regression tests for the PTT machinery, each guarding a property whose failure was observed
-while training binary-hidden RBMs on protein and RNA alignments with `ptt!`. They complement
+while training binary-hidden RBMs on protein and RNA alignments with `PTT`. They complement
 `ptt.jl`, which checks the sampler and the ladder against exact enumeration. =#
 
 import Random
@@ -7,7 +7,7 @@ import RestrictedBoltzmannMachines as RBMs
 using Test: @test, @testset
 using Optimisers: Nesterov, setup, update!
 using RestrictedBoltzmannMachines: RBM, BinaryRBM, Binary, Potts, PottsGumbel, StandardizedRBM,
-    TrajectoryLadder, CossimDescent, ptt!, initialize!, free_energy, batchmean
+    TrajectoryLadder, CossimDescent, PTT, PTTState, train!, init_training, initialize!, free_energy, batchmean
 
 Random.seed!(43)
 
@@ -17,7 +17,7 @@ members proposed for exchange are distinct, so no reservoir member is written tw
 @testset "exchange bookkeeping" begin
     base = BinaryRBM(randn(6) / 2, randn(3) / 2, randn(6, 3) / 2)
     model = BinaryRBM(base.visible.θ .+ 0.3, base.hidden.θ, base.w .+ randn(6, 3) / 4)
-    ladder = TrajectoryLadder(base; nchains = 50, nreservoir = 200, anneal = 20, check = 1000)
+    ladder = TrajectoryLadder(PTT(; anneal = 20, check = 1000), base; nchains = 50, nreservoir = 200)
     for _ in 1:5
         reservoir₀ = copy(ladder.reservoir)
         chains₀ = copy(ladder.chains)
@@ -46,10 +46,11 @@ stored free energies refer to it; the new reservoir and its free energies are co
 and the model moves on from the checkpoint, not back to an older one. =#
 @testset "state after freezing a checkpoint" begin
     rbm = BinaryRBM(randn(8) / 4, randn(3) / 4, randn(8, 3) / 4)
-    ladder = TrajectoryLadder(rbm; nchains = 100, nreservoir = 500, anneal = 20, check = 1000)
+    method = PTT(; anneal = 20, check = 1000)
+    ladder = TrajectoryLadder(method, rbm; nchains = 100, nreservoir = 500)
     K = length(ladder.checkpoints)
     model = BinaryRBM(rbm.visible.θ .+ 0.4, rbm.hidden.θ, rbm.w)
-    @test RBMs._push_checkpoint!(ladder, model; steps = 1, check = 1000)
+    @test RBMs._push_checkpoint!(method, ladder, model)
     @test length(ladder.checkpoints) == K + 1
     checkpoint = last(ladder.checkpoints)
     @test checkpoint.visible.θ == model.visible.θ && checkpoint !== model
@@ -89,9 +90,9 @@ gradient leaves η unchanged, and η never exceeds ηmax. =#
 end
 
 #= Data weights enter the positive phase. With weights that select one of two subsets of
-the data, `ptt!` must fit the first moments of the weighted data, not those of all the data.
+the data, `train!` must fit the first moments of the weighted data, not those of all the data.
 Potts visible layers, as in sequence alignments, where the weights correct for phylogeny. =#
-@testset "ptt! fits the weighted data moments, $V visible" for V in (Potts, PottsGumbel)
+@testset "PTT fits the weighted data moments, $V visible" for V in (Potts, PottsGumbel)
     q, L, n = 3, 4, 400
     data = falses(q, L, 2n)
     for s in 1:2n, i in 1:L
@@ -101,8 +102,9 @@ Potts visible layers, as in sequence alignments, where the weights correct for p
     wts = [fill(1.0, n); fill(1.0e-3, n)]
     rbm = RBM(V((q, L)), Binary((2,)), zeros(q, L, 2))
     initialize!(rbm, data; wts)
-    ladder = TrajectoryLadder(rbm; nchains = 200, nreservoir = 1000, check = 1000)
-    ptt!(rbm, data; ladder, wts, batchsize = 100, iters = 400, optim = CossimDescent(0.05, 0.2), check = 1000)
+    state = init_training(PTT(; check = 1000), rbm, 200; nreservoir = 1000, optim = CossimDescent(0.05, 0.2))
+    ladder = state.ladder
+    train!(rbm, data, state; wts, batchsize = 100, iters = 400)
     μ_model = batchmean(rbm.visible, RBMs.sample_v_from_v(rbm, ladder.samples; steps = 20))
     μ_weighted = batchmean(rbm.visible, data; wts)
     μ_unweighted = batchmean(rbm.visible, data)
@@ -112,7 +114,7 @@ end
 
 #= A plain `RBM` is trained as the equivalent `StandardizedRBM` with fixed zero offsets and
 unit scales, so both calls must produce the same model from the same random stream. =#
-@testset "ptt!(::RBM) matches ptt!(::StandardizedRBM) with fixed standardization" begin
+@testset "PTT of an RBM matches PTT of a StandardizedRBM with fixed standardization" begin
     data = rand(Bool, 6, 300) .* 1.0
     data[1:3, 1:150] .= 1 # some structure
     results = map(1:2) do k
@@ -120,8 +122,9 @@ unit scales, so both calls must produce the same model from the same random stre
         rbm = BinaryRBM(6, 3)
         initialize!(rbm, data)
         model = k == 1 ? rbm : RBMs.PlainStandardizedRBM(rbm)
-        ladder = TrajectoryLadder(model; nchains = 50, nreservoir = 200, anneal = 20, check = 1000)
-        ptt!(model, data; ladder, batchsize = 50, iters = 60, optim = Nesterov(0.5, 0.9), check = 1000)
+        state = init_training(PTT(; anneal = 20, check = 1000), model, 50; nreservoir = 200, optim = Nesterov(0.5, 0.9))
+        ladder = state.ladder
+        train!(model, data, state; batchsize = 50, iters = 60)
         (rbm.w, rbm.visible.θ, rbm.hidden.θ, ladder.logZ, ladder.chains)
     end
     @test all(results[1] .== results[2])
@@ -131,21 +134,21 @@ end
 It must also forget the momentum, which would otherwise repeat the rejected step from the
 restored model. The update of a rejected iteration is thus a Nesterov step with zero velocity
 from the checkpoint: a displacement of exactly -(1 + ρ) η ∂, with the halved η. =#
-@testset "no stale momentum after a rejection in ptt!" begin
+@testset "no stale momentum after a rejection in PTT" begin
     data = rand(Bool, 8, 500) .* 1.0
     data[1:4, 1:250] .= 1
     rbm = BinaryRBM(8, 4)
     initialize!(rbm, data)
-    ladder = TrajectoryLadder(rbm; nchains = 200, check = 1000)
     ρ = 0.9
     checked = Ref(0)
-    ptt!(
-        rbm, data; ladder, batchsize = 100, iters = 300, optim = Nesterov(10.0, ρ), check = 1000,
-        callback = (; rbm, state, ∂, ladder, _...) -> begin
+    train!(
+        rbm, data, init_training(PTT(; check = 1000), rbm, 200; optim = Nesterov(10.0, ρ)); batchsize = 100, iters = 300,
+        callback = (; rbm, state, ∂, _...) -> begin
+            (; ladder, optimiser) = state
             if ladder.rejections > 0 # this iteration's step started from the restored checkpoint
-                η = state.w.rule.eta
+                η = optimiser.w.rule.eta
                 @test rbm.w ≈ last(ladder.checkpoints).w - (1 + ρ) * η * ∂.w
-                @test state.w.state ≈ -η * ∂.w # the velocity after this single step
+                @test optimiser.w.state ≈ -η * ∂.w # the velocity after this single step
                 checked[] += 1
             end
         end,

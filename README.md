@@ -36,8 +36,8 @@ train_x = Array{Float32}(MLDatasets.MNIST(split=:train)[:].features .≥ 0.5)
 rbm = RBMs.BinaryRBM(Float32, (28, 28), 400)
 RBMs.initialize!(rbm, train_x)
 
-# Train with Persistent Contrastive Divergence
-RBMs.pcd!(rbm, train_x; iters=10000, batchsize=256)
+# Train with Persistent Contrastive Divergence (the default method)
+RBMs.train!(rbm, train_x; iters=10000, batchsize=256)
 
 # Generate new samples via Gibbs sampling
 fantasy = RBMs.sample_v_from_v(rbm, train_x[:, :, 1:100]; steps=3000)
@@ -69,7 +69,7 @@ Construct an RBM with any pair of layer types using `RBM(visible, hidden, weight
 
 ## Key functionality
 
-- **Training**: `pcd!` — Persistent Contrastive Divergence with customizable optimizer (via [Optimisers.jl](https://github.com/FluxML/Optimisers.jl)), regularization (L1, L2 on weights/fields), and callbacks. `ptt!` — equilibrium training by [Parallel Trajectory Tempering](https://arxiv.org/abs/2607.27077), which also estimates the log-likelihood along training.
+- **Training**: `train!` with customizable optimizer (via [Optimisers.jl](https://github.com/FluxML/Optimisers.jl)), regularization (L1, L2 on weights/fields), and callbacks. The training method is an argument: `PCD()` — Persistent Contrastive Divergence (the default), `CD()` — Contrastive Divergence, or `PTT()` — equilibrium training by [Parallel Trajectory Tempering](https://arxiv.org/abs/2607.27077), which also estimates the log-likelihood along training.
 - **Sampling**: `sample_v_from_v`, `sample_h_from_v`, `sample_v_from_h` — Gibbs sampling; `metropolis` — Metropolis-Hastings sampling at arbitrary temperature.
 - **Evaluation**: `free_energy`, `log_pseudolikelihood`, `log_likelihood`, `reconstruction_error`.
 - **Partition function**: `log_partition` (exact, for small RBMs), `aise` / `raise` (Annealed Importance Sampling estimates).

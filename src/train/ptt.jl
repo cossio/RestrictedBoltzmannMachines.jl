@@ -17,45 +17,101 @@ between the equilibrium samples of consecutive checkpoints. =#
 const PTT_THERMALIZATION = 20
 # and then collected every this many integrated autocorrelation times (as in the paper)
 const PTT_DECORRELATION = 2
-# consecutive rejected updates after which `ptt!` gives up
+# consecutive rejected updates after which `train!` gives up
 const PTT_MAX_REJECTIONS = 30
-# learning rate halvings after which `ptt!` warns that training may stall
+# learning rate halvings after which `train!` warns that training may stall
 const PTT_WARN_HALVINGS = 10
 # Gibbs steps that check that the samples of a new checkpoint are at equilibrium,
 const PTT_RELAXATION_CHECK = 10_000
 # and the probability that the check warns about samples that are at equilibrium
 const PTT_RELAXATION_PVALUE = 1.0e-3
-# log total probability of a minibatch, under `log_partition(ladder)`, above which `ptt!` stops
+# log total probability of a minibatch, under `log_partition(ladder)`, above which `train!` stops
 const PTT_MAX_LOG_MASS = 10
 
 """
-    TrajectoryLadder(rbm; nchains, nreservoir = 10nchains, nfree = 0, α = 0.3, αmin = 0.1, sweeps = 1, steps = 1, anneal = 100, check = 10_000)
+    PTT(; steps = 1, sweeps = 1, α = 0.3, αmin = 0.1, anneal = 100, check = 10_000, final_check = 10check)
 
-Persistent state of Parallel Trajectory Tempering for training `rbm` with [`ptt!`](@ref):
-frozen checkpoints along the training trajectory of `rbm`, their log-partition functions,
-a reservoir of `nreservoir` equilibrium samples of the last checkpoint, and `nchains`
-persistent chains of `rbm`. The algorithm is described in
-[Equilibrium training with `ptt!`](@ref ptt_training).
+Parallel Trajectory Tempering (Béreux, Decelle, Furtlehner, Seoane, arXiv:2607.27077), for
+[`train!`](@ref): like [`PCD`](@ref), but the persistent chains are kept at equilibrium by
+replica exchange with frozen checkpoints of the training trajectory, held by the
+[`TrajectoryLadder`](@ref) of its [`PTTState`](@ref). The algorithm is described in
+[Equilibrium training with `PTT`](@ref ptt_training).
 
-Every update runs `sweeps` sweeps, each exchanging the chains with reservoir samples and
-then running Gibbs sampling. `α` is the swap acceptance between the last checkpoint and
-`rbm` below which a new checkpoint is frozen, and `αmin` the one below which the update is
-rejected.
+Every update runs `sweeps` sweeps, each exchanging the chains with equilibrium samples of
+the last checkpoint and then running `steps` Gibbs steps. The free chains of the ladder, if
+any, run as many Gibbs steps without exchanges, and join the chains in the negative phase.
+`α` is the swap acceptance between the last checkpoint and the model below which the model
+is frozen as a new checkpoint, and `αmin` the one below which the update is rejected.
+
+A rejected update lost overlap with the last checkpoint: the model is restored to that
+checkpoint, the learning rate of the optimiser is halved for good, and the optimiser
+forgets its past gradients (momenta, moment estimates). `train!` warns once the learning
+rate has been halved $PTT_WARN_HALVINGS times, and throws an error if more than
+$PTT_MAX_REJECTIONS updates in a row are rejected. See
+[Equilibrium training with `PTT`](@ref ptt_training) for when updates are rejected, and
+what to do if rejections stall training.
+
+`check` are the Gibbs steps of the equilibrium check of the samples of each new checkpoint,
+and `final_check` those of the last one, frozen when a run ends (see [`freeze!`](@ref));
+`0` disables the check. `anneal` are the steps along which a new ladder is built (see
+[`TrajectoryLadder`](@ref)).
+
+The model, an `RBM` or a `StandardizedRBM` (including a `CenteredRBM`), is trained from
+scratch, freshly initialized by [`initialize!`](@ref). The optimiser rule must have a
+learning rate `eta`; the default is `Adam(1e-4)`, and [`CossimDescent`](@ref) the rule
+used in the paper.
+
+When a run of `train!` ends, the model is frozen as the last checkpoint, so that
+`state.ladder.samples` are equilibrium samples of the trained model and
+`log_partition(state.ladder)` its log-partition function, as far as the check of
+`final_check` Gibbs steps can tell: drift that develops over more steps escapes it, so
+certify a trained model with longer Gibbs runs from several initializations (see
+[Equilibrium training with `PTT`](@ref ptt_training)). If the freeze is rejected like an
+update, the model is restored to the last checkpoint. Every run thus ends with a
+checkpoint, which costs some tens of sweeps and the check, so continue training in a few
+long runs rather than many short ones. [`freeze!`](@ref) freezes the model at any point of
+a run, from the callback.
+"""
+struct PTT <: AbstractTrainingMethod
+    steps::Int # Gibbs steps per sweep
+    sweeps::Int # sweeps per update
+    α::Float64 # swap acceptance below which a new checkpoint is frozen,
+    αmin::Float64 # and below which the update is rejected
+    anneal::Int # steps along which a new ladder is built
+    check::Int # Gibbs steps of the equilibrium check of each new checkpoint,
+    final_check::Int # and of the one frozen when a run ends
+    function PTT(;
+            steps::Int = 1, sweeps::Int = 1, α::Real = 0.3, αmin::Real = 0.1, anneal::Int = 100,
+            check::Int = PTT_RELAXATION_CHECK, final_check::Int = 10check
+        )
+        sweeps > 0 && anneal > 0 || throw(ArgumentError("sweeps and anneal must be positive"))
+        0 ≤ αmin ≤ α ≤ 1 || throw(ArgumentError("expected 0 ≤ αmin ≤ α ≤ 1"))
+        return new(steps, sweeps, α, αmin, anneal, check, final_check)
+    end
+end
+
+default_optimiser(::PTT) = Adam(1.0e-4)
+
+"""
+    TrajectoryLadder(method::PTT, rbm; nchains, nreservoir = 10nchains, nfree = 0)
+
+What [`PTT`](@ref) learns along the training trajectory of `rbm`: frozen checkpoints of
+`rbm`, their log-partition functions, a reservoir of `nreservoir` equilibrium samples of
+the last checkpoint, and `nchains` persistent chains of `rbm`. The algorithm is described
+in [Equilibrium training with `PTT`](@ref ptt_training).
 
 `nfree` *free chains* of `rbm` are never exchanged with the reservoir, but sampled by Gibbs
-sampling alone, like the chains of [`pcd!`](@ref), and join the chains in the negative phase
-of `ptt!`. The exchanges keep the chains where the reservoir goes, so training can dig
-basins that they never see; free chains fall into them, so that the gradient suppresses
-them, as in `pcd!`. They are not at equilibrium, so they bias the gradient as the chains of
-`pcd!` do, in proportion to their number: see
-[Equilibrium training with `ptt!`](@ref ptt_training).
+sampling alone, like the chains of [`PCD`](@ref), and join the chains in the negative
+phase. The exchanges keep the chains where the reservoir goes, so training can dig basins
+that they never see; free chains fall into them, so that the gradient suppresses them, as
+with `PCD`. They are not at equilibrium, so they bias the gradient as the chains of `PCD`
+do, in proportion to their number: see [Equilibrium training with `PTT`](@ref ptt_training).
 
 `rbm` is an `RBM` or a `StandardizedRBM` (including a `CenteredRBM`), freshly initialized
 by [`initialize!`](@ref). The ladder starts at the independent-site model obtained by
 setting the weights of `rbm` to zero, whose partition function is known, and is extended
-along `anneal` steps scaling the weights up to those of `rbm`, which becomes the last
-checkpoint. `steps` are the Gibbs steps per sweep used meanwhile, and `check` the Gibbs
-steps of the equilibrium check of the samples of `rbm` (see [`freeze!`](@ref)).
+along `method.anneal` steps scaling the weights up to those of `rbm`, which becomes the
+last checkpoint.
 
 The checkpoints and their log-partition functions, each in its own parametrization (see
 [`log_partition(ladder)`](@ref log_partition(::TrajectoryLadder))), are kept in
@@ -90,20 +146,12 @@ Base.@kwdef mutable struct TrajectoryLadder{M, A <: AbstractArray}
     # equilibrium check of `samples`: drift of their free energy, largest standardized drift
     # of the means of the units and of the free energy, and Gibbs steps of the check
     drift::@NamedTuple{F::Float64, z::Float64, steps::Int} = (; F = NaN, z = NaN, steps = 0)
-    const sweeps::Int
-    const α::Float64
-    const αmin::Float64
 end
 
-function TrajectoryLadder(
-        rbm; nchains::Int, nreservoir::Int = 10nchains, nfree::Int = 0, α::Real = 0.3, αmin::Real = 0.1,
-        sweeps::Int = 1, steps::Int = 1, anneal::Int = 100, check::Int = PTT_RELAXATION_CHECK
-    )
+function TrajectoryLadder(method::PTT, rbm; nchains::Int, nreservoir::Int = 10nchains, nfree::Int = 0)
     nchains > 0 || throw(ArgumentError("nchains must be positive"))
     nreservoir ≥ nchains || throw(ArgumentError("nreservoir must be at least nchains"))
     nfree ≥ 0 || throw(ArgumentError("nfree must be non-negative"))
-    0 ≤ αmin < α ≤ 1 || throw(ArgumentError("expected 0 ≤ αmin < α ≤ 1"))
-    sweeps > 0 && anneal > 0 || throw(ArgumentError("sweeps and anneal must be positive"))
     independent = deepcopy(rbm)
     independent.w .= 0
     samples = _default_fantasy_chains(independent, nreservoir) # exact samples
@@ -112,9 +160,9 @@ function TrajectoryLadder(
     ladder = TrajectoryLadder(;
         rbm, checkpoints = [independent], logZ = [Float64(log_partition_zero_weight(independent))],
         chains, chains_F = _free_energies(independent, chains), samples, samples_F,
-        free = _default_fantasy_chains(independent, nfree), sweeps, α, αmin
+        free = _default_fantasy_chains(independent, nfree)
     )
-    _anneal!(ladder; steps, nsteps = anneal, check)
+    _anneal!(method, ladder)
     # the free chains start from equilibrium samples of `rbm`
     ladder.free .= ladder.samples[.., sample(1:nreservoir, nfree; replace = nfree > nreservoir)]
     return ladder
@@ -154,164 +202,78 @@ log_likelihood(ladder::TrajectoryLadder, v::AbstractArray) =
     -free_energy(ladder.rbm, v) .- log_partition(ladder)
 
 """
-    ptt!(rbm, data; kwargs...)
+    PTTState(method::PTT, rbm, ladder; optim = default_optimiser(method), ps)
 
-Train an `RBM` or a `StandardizedRBM` (including a `CenteredRBM`) with Parallel Trajectory
-Tempering (PTT; Béreux, Decelle, Furtlehner, Seoane, arXiv:2607.27077).
+[`AbstractTrainingState`](@ref) of [`PTT`](@ref), with the [`TrajectoryLadder`](@ref) of
+`rbm` in `state.ladder`.
 
-Like [`pcd!`](@ref), but the persistent chains are kept at equilibrium by replica exchange
-with frozen checkpoints of the training trajectory, held by a [`TrajectoryLadder`](@ref).
-Each update runs `ladder.sweeps` sweeps, exchanging the chains with equilibrium samples of
-the last checkpoint and then running `steps` Gibbs steps, before the gradient step. The
-free chains of the ladder, if any, run as many Gibbs steps without exchanges, and join the
-chains in the negative phase.
+    init_training(method::PTT, rbm, nchains; nreservoir = 10nchains, nfree = 0, optim, ps)
 
-An update that loses overlap with the last checkpoint is rejected: `rbm` is restored to that
-checkpoint, the learning rate of the optimiser is halved for good, and the optimiser forgets
-its past gradients (momenta, moment estimates). `ptt!` warns once it has halved the
-learning rate $PTT_WARN_HALVINGS times, and throws an error if more than
-$PTT_MAX_REJECTIONS updates in a row are rejected. See
-[Equilibrium training with `ptt!`](@ref ptt_training) for when updates are rejected, and
-what to do if rejections stall training.
-
-`data` must have shape `(size(rbm.visible)..., nsamples)`. As in [`pcd!`](@ref) and the
-reference implementation, every minibatch is drawn at random from `data`, independently of
-the others. The offsets and scales of a `StandardizedRBM` are set and updated as by
-[`pcd!`](@ref), which leaves its distribution unchanged; a plain `RBM` is trained as the
-equivalent `StandardizedRBM` whose offsets and scales are fixed to zero and one.
-
-# Keyword arguments
-- `ladder`: the [`TrajectoryLadder`](@ref) of `rbm`, by default a new one with
-  `nchains = min(batchsize, nsamples)` chains. To continue training, pass the ladder of the
-  previous run.
-- `steps::Int=1`: Gibbs steps per sweep.
-- `optim::AbstractRule=Adam(1e-4)`: optimizer rule from `Optimisers.jl`, with a learning
-  rate `eta`. [`CossimDescent`](@ref) is the optimiser used in the paper.
-- `check::Int=10_000`, `final_check::Int=10check`: Gibbs steps of the equilibrium check of
-  the samples of each new checkpoint, and of the last one, frozen before returning (see
-  [`freeze!`](@ref)). `0` disables the check.
-- `callback=Returns(nothing)`: called after every update as
-  `callback(; rbm, optim, state, ps, iter, vd, wd, ∂, vm, ladder)`, where `vm` are the
-  chains of the ladder. Slurp unused keywords with a trailing `_...`.
-- `batchsize`, `iters`, `wts`, `moments`, `damping`, `ϵv`, `ϵh`,
-  `regularization`, `zerosum`, `rescale`, `ps`, `state`: as for [`pcd!`](@ref).
-
-Before returning, `rbm` is frozen as the last checkpoint, so that `ladder.samples` are
-equilibrium samples of the trained model and `log_partition(ladder)` its log-partition
-function, as far as the check of `final_check` Gibbs steps can tell: drift that develops
-over more steps escapes it, so certify a trained model with longer Gibbs runs from several
-initializations (see [Equilibrium training with `ptt!`](@ref ptt_training)). If the freeze
-is rejected like an update, `rbm` is restored to the last checkpoint. Every run thus ends
-with a checkpoint, which costs some tens of sweeps and the check, so continue training in a
-few long runs rather than many short ones. [`freeze!`](@ref) freezes the model at any point
-of a run, from the callback.
-
-Returns `(state, ps)`.
+builds the ladder too.
 """
-function ptt!(rbm::RBM, data::AbstractArray; callback = Returns(nothing), kwargs...)
-    std_rbm = PlainStandardizedRBM(rbm) # shares the layers and weights of `rbm`
-    # the callback receives `rbm` rather than `std_rbm` (the rightmost keyword wins)
-    return ptt!(std_rbm, data; callback = (; kw...) -> callback(; kw..., rbm), kwargs...)
+mutable struct PTTState{O, P, L <: TrajectoryLadder} <: AbstractTrainingState
+    const method::PTT
+    optimiser::O
+    ps::P
+    const ladder::L
+    halvings::Int # of the learning rate, by rejected updates
 end
 
-function ptt!(
-        rbm::StandardizedRBM,
-        data::AbstractArray;
-        batchsize::Int = 1,
-        iters::Int = 1, # number of gradient updates
-        wts::AbstractVector{<:Real} = uniform_wts(rbm.visible, data), # data weights
-        steps::Int = 1, # Gibbs steps per sweep
-        check::Int = PTT_RELAXATION_CHECK, # Gibbs steps of the equilibrium check of each new checkpoint,
-        final_check::Int = 10check, # and of the last one
-        ladder::TrajectoryLadder = TrajectoryLadder(rbm; nchains = min(batchsize, size(data)[end]), steps, check),
-        optim::AbstractRule = Adam(1.0e-4), # optimizer rule
-        moments = moments_from_samples(rbm.visible, data; wts), # sufficient statistics for visible layer
-        damping::Real = 1 // 100, # of the hidden standardization updates
-        ϵv::Real = 0, ϵh::Real = 0, # pseudocounts for the visible and hidden variances
-        regularization::AbstractRegularizer = CompositeRegularizer(),
-
-        # gauge
-        zerosum::Bool = true, # zerosum gauge for Potts layers
-        rescale::Bool = true, # fix the scale gauge of the hidden units
-
-        callback = Returns(nothing), # called for every batch
-
-        # parameters to optimize
-        ps = (; visible = rbm.visible.par, hidden = rbm.hidden.par, w = rbm.w),
-        state = setup(optim, ps),
+function PTTState(
+        method::PTT, rbm, ladder::TrajectoryLadder;
+        optim::AbstractRule = default_optimiser(method), ps = _parameters(rbm)
     )
+    return PTTState(method, setup(optim, ps), ps, ladder, 0)
+end
+
+function init_training(
+        method::PTT, rbm, nchains::Int; nreservoir::Int = 10nchains, nfree::Int = 0, kwargs...
+    )
+    return PTTState(method, rbm, TrajectoryLadder(method, rbm; nchains, nreservoir, nfree); kwargs...)
+end
+
+function validate_training(state::PTTState, rbm)
     # the ladder samples `rbm`, or the plain `RBM` whose layers and weights `rbm` shares
-    model = ladder.rbm
+    model = state.ladder.rbm
     model.visible === rbm.visible && model.hidden === rbm.hidden && model.w === rbm.w ||
         throw(ArgumentError("the ladder was built for another model"))
-    hasproperty(optim, :eta) || throw(ArgumentError("ptt! halves the learning rate `eta` of the optimiser, which $optim lacks"))
-    @assert 0 ≤ damping ≤ 1
-    wts_mean, batchsize = _pcd_check_args(rbm, data, wts, batchsize)
+    _has_learning_rate(state.optimiser) ||
+        throw(ArgumentError("PTT halves the learning rate `eta` of the optimiser, which it lacks"))
+    return nothing
+end
 
-    standardize_visible_from_data!(rbm, data; wts, ϵ = ϵv)
-    standardize_hidden_from_v!(rbm, data; wts, ϵ = ϵh)
-    # zerosum! first because rescaling preserves the zero-sum gauge
-    zerosum && zerosum!(rbm)
-    rescale && rescale_hidden_activations!(rbm)
+function negative_samples!(state::PTTState, rbm, vd::AbstractArray)
+    (; method, ladder) = state
+    _ptt_update!(method, ladder, ladder.rbm) === :rejected && _halve_learning_rate!(state)
+    _check_mass(ladder, vd)
+    return _negative_samples!(method, ladder, rbm)
+end
 
-    halvings = 0 # of the learning rate, by rejected updates
-    for iter in 1:iters
-        idx = sample(1:_nsamples(data), batchsize; replace = false)
-        vd, wd = data[.., idx], wts[idx]
-
-        # negative phase first, since a rejected update restores the parameters
-        if _ptt_update!(ladder, model; steps, check) === :rejected
-            halvings = _halve_learning_rate!(ladder, state, ps, halvings)
-        end
-        _check_mass(ladder, vd)
-        ∂m = ∂free_energy(rbm, _negative_samples!(ladder, rbm; steps))
-
-        # positive phase
-        ∂d = ∂free_energy(rbm, vd; wts = wd, moments)
-
-        # weighted minibatch bias correction, in the gradient eltype
-        batch_weight = convert(float(real(eltype(∂d.w))), mean(wd) / wts_mean)
-        ∂ = (∂d - ∂m) * batch_weight
-
-        # regularization, and projection of the gradient onto the zerosum gauge
-        ∂regularize!(∂, rbm, regularization)
-        zerosum && zerosum!(∂, rbm)
-
-        # feed gradient to Optimiser rule
-        gs = (; visible = ∂.visible, hidden = ∂.hidden, w = ∂.w)
-        state, ps = update!(state, ps, gs)
-        _validate_layer_parameters(rbm)
-
-        # these leave the distribution unchanged
-        standardize_hidden_from_v!(rbm, vd; wts = wd, damping, ϵ = ϵh)
-        zerosum && zerosum!(rbm)
-        rescale && rescale_hidden_activations!(rbm)
-
-        callback(; rbm, optim, state, ps, iter, vd, wd, ∂, vm = ladder.chains, ladder)
-    end
-    #= The chains lag one update behind `rbm`: freeze it as the last checkpoint, so that the
-    ladder holds equilibrium samples of the trained model. Like an update, the freeze is
-    rejected if `rbm` lost overlap with the last checkpoint, which restores `rbm` to it. =#
-    freeze!(ladder; steps, check = final_check) || _halve_learning_rate!(ladder, state, ps, halvings)
-    return state, ps
+#= The chains lag one update behind the model: freezes it as the last checkpoint, so that
+the ladder holds equilibrium samples of the trained model. Like an update, the freeze is
+rejected if the model lost overlap with the last checkpoint, which restores the model to it. =#
+function finalize_training!(state::PTTState, rbm)
+    freeze!(state; check = state.method.final_check) || _halve_learning_rate!(state)
+    return nothing
 end
 
 #= Samples of the negative phase: the chains of the ladder, joined by its free chains after
 as many Gibbs steps of `model` as the chains ran in the last update. =#
-function _negative_samples!(ladder::TrajectoryLadder, model; steps::Int)
+function _negative_samples!(method::PTT, ladder::TrajectoryLadder, model)
     _nsamples(ladder.free) > 0 || return ladder.chains
-    ladder.free .= sample_v_from_v(model, ladder.free; steps = ladder.sweeps * steps)
+    ladder.free .= sample_v_from_v(model, ladder.free; steps = method.sweeps * method.steps)
     return cat(ladder.chains, ladder.free; dims = ndims(ladder.free))
 end
 
 """
-    freeze!(ladder::TrajectoryLadder; steps = 1, check = 10_000)
+    freeze!(state::PTTState; check = state.method.check)
+    freeze!(method::PTT, ladder::TrajectoryLadder; check = method.check)
 
-Freeze the model trained with `ladder` as a new checkpoint, to sample it at equilibrium, as
-[`ptt!`](@ref) does before returning; from its callback, this evaluates the model during a
-run. As along training, the chains of the model are thermalized and collected into a new
-reservoir, with `steps` Gibbs steps per sweep, and its log-partition function is appended to
-`ladder.logZ`.
+Freeze the model trained with the ladder as a new checkpoint, to sample it at equilibrium,
+as [`train!`](@ref) does when a run of [`PTT`](@ref) ends; from its callback, this
+evaluates the model during a run. As along training, the chains of the model are
+thermalized and collected into a new reservoir, and its log-partition function is appended
+to `ladder.logZ`.
 
 The new samples are then checked for equilibrium: a copy of all of them runs `check` Gibbs
 steps, and `freeze!` warns if the mean of any visible or hidden unit, or the mean free
@@ -322,11 +284,12 @@ steps; `0` disables it.
 Returns `true` if the model was frozen: `ladder.samples` are then equilibrium samples of the
 model, and `last(ladder.logZ)`, `ladder.τint`, `ladder.τexp` and `ladder.drift` refer to it.
 Returns `false` if the freeze is rejected, under the rules of a training update (see
-[`ptt!`](@ref)): the model is then restored to the last checkpoint and the chains to its
+[`PTT`](@ref)): the model is then restored to the last checkpoint and the chains to its
 equilibrium samples, as at a rejected update, but the optimiser is left as it is.
 """
-freeze!(ladder::TrajectoryLadder; steps::Int = 1, check::Int = PTT_RELAXATION_CHECK) =
-    _ptt_update!(ladder, ladder.rbm; steps, freeze = true, check) === :frozen
+freeze!(state::PTTState; kwargs...) = freeze!(state.method, state.ladder; kwargs...)
+freeze!(method::PTT, ladder::TrajectoryLadder; check::Int = method.check) =
+    _ptt_update!(method, ladder, ladder.rbm; freeze = true, check) === :frozen
 
 #= If the distinct (discrete) configurations of `v` have total probability above 1 under
 `log_partition(ladder)`, the ladder misses mass that training moved where neither the chains
@@ -343,23 +306,24 @@ function _check_mass(ladder::TrajectoryLadder, v::AbstractArray)
         "PTT lost track of the mass of the model: a minibatch has probability ",
         "exp($(round(log_mass; sigdigits = 3))) under log_partition(ladder). The model is ",
         "restored to the last checkpoint: continue training with this ladder and a smaller ",
-        "learning rate; see \"Equilibrium training with ptt!\" in the documentation",
+        "learning rate; see \"Equilibrium training with PTT\" in the documentation",
     )
 end
 
 #= After a rejected update: restarts the optimiser with half the learning rate, warns once
 it has been halved `PTT_WARN_HALVINGS` times, and throws once more than `PTT_MAX_REJECTIONS`
-updates in a row were rejected. Returns the number of halvings so far. =#
-function _halve_learning_rate!(ladder::TrajectoryLadder, state, ps, halvings::Int)
-    ladder.rejections ≤ PTT_MAX_REJECTIONS ||
+updates in a row were rejected. =#
+function _halve_learning_rate!(state::PTTState)
+    state.ladder.rejections ≤ PTT_MAX_REJECTIONS ||
         error("PTT lost equilibrium after $PTT_MAX_REJECTIONS consecutive learning rate halvings")
-    _restart_optimiser!(state, ps)
-    halvings += 1
-    halvings == PTT_WARN_HALVINGS && @warn """
-    PTT rejected $halvings updates, so the learning rate is down to 1/$(2^halvings) of its \
-    initial value; training may stall. An optimiser without momentum, such as Descent, may \
-    train better: see "Equilibrium training with ptt!" in the documentation."""
-    return halvings
+    _restart_optimiser!(state.optimiser, state.ps)
+    state.halvings += 1
+    state.halvings == PTT_WARN_HALVINGS && @warn """
+    PTT rejected $(state.halvings) updates, so the learning rate is down to \
+    1/$(2^state.halvings) of its initial value; training may stall. An optimiser without \
+    momentum, such as Descent, may train better: see "Equilibrium training with PTT" in the \
+    documentation."""
+    return state
 end
 
 #= Restarts the optimiser after a rejected update: halves the learning rate of every
@@ -376,6 +340,10 @@ function _restart_optimiser(o::AbstractRule, state, x::AbstractArray)
     return o, Optimisers.init(o, x)
 end
 
+# whether every rule in the optimiser state `tree` has a learning rate `eta` to halve
+_has_learning_rate(tree::Union{Tuple, NamedTuple}) = all(_has_learning_rate, tree)
+_has_learning_rate(leaf) = hasproperty(leaf.rule, :eta)
+
 #= One PTT update of the chains of `model`, which moved along its trajectory since the last
 update. Returns `:rejected` if `model` lost overlap with the last checkpoint (as decided by
 `_ptt_status` and `_push_checkpoint!`), in which case `model` is restored to that
@@ -387,19 +355,20 @@ The chains still sample the model before its last move, so the acceptance that d
 between these outcomes reweights them to `model`. Otherwise, the acceptance of a large step
 is overestimated until the chains catch up. =#
 function _ptt_update!(
-        ladder::TrajectoryLadder, model; steps::Int, freeze::Bool = false, check::Int = PTT_RELAXATION_CHECK
+        method::PTT, ladder::TrajectoryLadder, model; freeze::Bool = false, check::Int = method.check
     )
+    (; steps, sweeps) = method
     proposal = _propose_exchange(ladder, model)
     w = softmax(ladder.chains_F - proposal.Fθx) # reweights the chains to `model`
     ladder.acceptance = dot(w, min.(1, exp.(proposal.Δ)))
-    status = _ptt_status(ladder; freeze)
+    status = _ptt_status(method, ladder; freeze)
     status === :rejected && return _reject!(ladder, model)
     _exchange!(ladder, proposal)
     if status === :frozen
-        _push_checkpoint!(ladder, model; steps, check) || return _reject!(ladder, model)
+        _push_checkpoint!(method, ladder, model; check) || return _reject!(ladder, model)
     end
     ladder.chains .= sample_v_from_v(model, ladder.chains; steps)
-    for _ in 2:ladder.sweeps
+    for _ in 2:sweeps
         _sweep!(ladder, model; steps)
     end
     ladder.chains_F .= _free_energies(model, ladder.chains)
@@ -408,9 +377,9 @@ function _ptt_update!(
     return status
 end
 
-function _ptt_status(ladder::TrajectoryLadder; freeze::Bool = false)
-    ladder.acceptance ≥ ladder.α && return freeze ? :frozen : :accepted
-    ladder.acceptance ≥ ladder.αmin && ladder.since_checkpoint > 1 && return :frozen
+function _ptt_status(method::PTT, ladder::TrajectoryLadder; freeze::Bool = false)
+    ladder.acceptance ≥ method.α && return freeze ? :frozen : :accepted
+    ladder.acceptance ≥ method.αmin && ladder.since_checkpoint > 1 && return :frozen
     return :rejected
 end
 
@@ -484,21 +453,22 @@ behind the moving model are not at equilibrium, and, when Gibbs sampling cannot 
 modes, the swaps conserve the number of configurations of each mode in chains and reservoir
 together, so that a shift of the model's mode weights is partly absorbed by the reservoir. =#
 function _push_checkpoint!(
-        ladder::TrajectoryLadder, model; steps::Int, check::Int = PTT_RELAXATION_CHECK,
+        method::PTT, ladder::TrajectoryLadder, model; check::Int = method.check,
         minsweeps::Int = 20, maxsweeps::Int = 10_000
     )
+    (; steps, αmin) = method
     checkpoint = deepcopy(model)
     _reset_reservoir!(ladder)
     sweeps(n) = stack(_sweep!(ladder, checkpoint; steps) for _ in 1:n) # accepted swaps, chains × sweeps
 
     swaps = sweeps(minsweeps)
     τint, τexp = _autocorrelation_times(swaps)
-    while _late_mean(swaps) ≥ ladder.αmin && size(swaps, 2) < PTT_THERMALIZATION * max(τint, τexp)
+    while _late_mean(swaps) ≥ αmin && size(swaps, 2) < PTT_THERMALIZATION * max(τint, τexp)
         size(swaps, 2) < maxsweeps || return false
         swaps = hcat(swaps, sweeps(size(swaps, 2))) # doubles the run
         τint, τexp = _autocorrelation_times(swaps)
     end
-    _late_mean(swaps) ≥ ladder.αmin || return false
+    _late_mean(swaps) ≥ αmin || return false
 
     samples = similar(ladder.samples)
     for block in Iterators.partition(1:_nsamples(samples), _nsamples(ladder.chains))
@@ -548,7 +518,7 @@ function _check_relaxation(model, x::AbstractArray, steps::Int)
         "free energy drifts by $(round(F; sigdigits = 3)) ± $(round(se; sigdigits = 2)), and ",
         "the mean of a unit or the free energy by $(round(z; sigdigits = 3)) standard errors ",
         "(threshold $(round(threshold; sigdigits = 2))); see \"Equilibrium training with ",
-        "ptt!\" in the documentation",
+        "PTT\" in the documentation",
     )
     return (; F = Float64(F), z = Float64(z), steps)
 end
@@ -565,14 +535,15 @@ function _max_zscore(x::AbstractArray, y::AbstractArray)
 end
 
 #= Builds the initial ladder, from the independent-site model to `ladder.rbm`, along models
-whose weights are those of `ladder.rbm` scaled by k / `nsteps`, for k = 1, …, `nsteps`.
+whose weights are those of `ladder.rbm` scaled by k / `anneal`, for k = 1, …, `anneal`.
 `ladder.rbm` is frozen as the last checkpoint, so that rejected training updates never move
 back further than the initial model. =#
-function _anneal!(ladder::TrajectoryLadder; steps::Int, nsteps::Int, check::Int)
+function _anneal!(method::PTT, ladder::TrajectoryLadder)
+    (; anneal) = method
     model = deepcopy(ladder.rbm)
-    for k in 1:nsteps
-        model.w .= (k / nsteps) .* ladder.rbm.w
-        _ptt_update!(ladder, model; steps, freeze = k == nsteps, check) === :rejected &&
+    for k in 1:anneal
+        model.w .= (k / anneal) .* ladder.rbm.w
+        _ptt_update!(method, ladder, model; freeze = k == anneal) === :rejected &&
             error("PTT failed to anneal from the independent-site model to the initial model; increase `anneal`")
     end
     return ladder
@@ -623,8 +594,6 @@ function _bennett(W₀::AbstractVector, W₁::AbstractVector; logw = Zeros(lengt
     end
     return -(lo + hi) / 2
 end
-
-_nsamples(x::AbstractArray) = size(x, ndims(x))
 
 # free energies of the samples `x` under `model`, on the host in double precision
 _free_energies(model, x::AbstractArray) = convert(Vector{Float64}, Array(free_energy(model, x)))

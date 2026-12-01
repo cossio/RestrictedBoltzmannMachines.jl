@@ -49,7 +49,7 @@ A `CenteredRBM` is the special case with scales fixed to one.
 ## Features
 
 - **Flexible layer types**: Binary, Spin, Potts, Gaussian, ReLU, dReLU, pReLU, xReLU, nsReLU (mix and match for visible and hidden).
-- **Training**: Persistent Contrastive Divergence ([`pcd!`](@ref)) with customizable optimizers (via [Optimisers.jl](https://github.com/FluxML/Optimisers.jl)), regularization, and callbacks.
+- **Training**: [`train!`](@ref) by Contrastive Divergence ([`CD`](@ref)), Persistent Contrastive Divergence ([`PCD`](@ref)) or Parallel Trajectory Tempering ([`PTT`](@ref)), with customizable optimizers (via [Optimisers.jl](https://github.com/FluxML/Optimisers.jl)), regularization, and callbacks.
 - **Sampling**: Gibbs sampling ([`sample_v_from_v`](@ref), [`sample_h_from_v`](@ref)) and Metropolis-Hastings ([`metropolis!`](@ref)) at arbitrary temperature.
 - **Evaluation**: [`free_energy`](@ref), [`log_pseudolikelihood`](@ref), [`log_likelihood`](@ref), [`reconstruction_error`](@ref).
 - **Partition function**: Exact enumeration ([`log_partition`](@ref)) and Annealed Importance Sampling ([`aise`](@ref), [`raise`](@ref)).
@@ -86,8 +86,8 @@ train_x = Array{Float32}(MLDatasets.MNIST(split=:train)[:].features .≥ 0.5)
 rbm = RBMs.BinaryRBM(Float32, (28, 28), 400)
 RBMs.initialize!(rbm, train_x)
 
-# Train with Persistent Contrastive Divergence
-RBMs.pcd!(rbm, train_x; iters=10000, batchsize=256)
+# Train with Persistent Contrastive Divergence (the default method)
+RBMs.train!(rbm, train_x; iters=10000, batchsize=256)
 
 # Generate samples via Gibbs sampling
 samples = RBMs.sample_v_from_v(rbm, train_x[:, :, 1:100]; steps=1000)
@@ -96,13 +96,14 @@ samples = RBMs.sample_v_from_v(rbm, train_x[:, :, 1:100]; steps=1000)
 ## Training notes
 
 Construct an RBM, call [`initialize!`](@ref) once on representative data, train with
-[`pcd!`](@ref), and monitor with [`log_pseudolikelihood`](@ref) or
-[`reconstruction_error`](@ref). The [Training](training.md) page describes the `pcd!`
-arguments, weighted data, and the `CenteredRBM` / `StandardizedRBM` trainers.
+[`train!`](@ref), and monitor with [`log_pseudolikelihood`](@ref) or
+[`reconstruction_error`](@ref). The [Training](training.md) page describes the training
+methods, the `train!` arguments, weighted data, and the training of `CenteredRBM` /
+`StandardizedRBM`.
 
 ## Documentation guide
 
-- **[Training](training.md)**: Detailed guide to model training with [`pcd!`](@ref), including the specialized stdRBM training path.
+- **[Training](training.md)**: Detailed guide to model training with [`train!`](@ref) and its methods, including the specialized stdRBM training path.
 - **[Layer Types](@ref layer_types)**: Overview of all supported layer types with their energy functions and parameters.
 - **Examples**: Step-by-step tutorials showing how to train an RBM on [MNIST](@ref), estimate the partition function with [Annealed Importance Sampling](@ref annealed_importance_sampling), and sample with [Metropolis-Hastings](@ref metropolis_sampling). Also includes visualizations of individual layer distributions ([Gaussian](@ref gaussian_layer), [ReLU](@ref relu_layer), [dReLU-family layers](@ref drelu_layer)).
 - **[Reference](@ref)**: Full API reference with docstrings for all functions and types.

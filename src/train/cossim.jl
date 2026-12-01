@@ -2,16 +2,15 @@
     CossimDescent(η = 1e-3, ηmax = 1e-1, δ = 2e-3)
 
 Gradient descent whose learning rate adapts to the alignment of successive gradients,
-as used for [`ptt!`](@ref). The learning rate is multiplied by `1 + δ` when the cosine
+as used for [`PTT`](@ref). The learning rate is multiplied by `1 + δ` when the cosine
 similarity between the current and previous gradient is positive (capped at `ηmax`), and by
 `1 - δ` when it is negative. Each parameter array adapts its own learning rate, starting
 from `η`.
 
-The rule assumes that the minibatches are drawn independently, as [`ptt!`](@ref) and
-[`pcd!`](@ref) do. The minibatches of an epoch, drawn without replacement, have
-anticorrelated noise, which makes successive gradients anti-aligned more often than not
-once the noise dominates: with few minibatches per epoch, the learning rate then decays
-geometrically.
+The rule assumes that the minibatches are drawn independently, as [`train!`](@ref) does.
+The minibatches of an epoch, drawn without replacement, have anticorrelated noise, which
+makes successive gradients anti-aligned more often than not once the noise dominates: with
+few minibatches per epoch, the learning rate then decays geometrically.
 """
 struct CossimDescent{T <: Real} <: AbstractRule
     eta::T

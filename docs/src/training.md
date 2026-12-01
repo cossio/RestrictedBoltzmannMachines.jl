@@ -2,15 +2,17 @@
 CurrentModule = RestrictedBoltzmannMachines
 ```
 
-# [Training RBMs with `pcd!`](@id training)
+# [Training RBMs with `train!`](@id training)
 
-This page describes how model training works in this package, focusing on:
+[`train!`](@ref) trains every model of this package: a plain `RBM`, or a `StandardizedRBM`
+(stdRBM), including a `CenteredRBM`. It takes the training method as an argument:
 
-- [`pcd!`](@ref) for plain `RBM`,
-- [`pcd!`](@ref) for `StandardizedRBM` (stdRBM), including `CenteredRBM`,
-- [`ptt!`](@ref), equilibrium training by Parallel Trajectory Tempering.
+- [`CD`](@ref), Contrastive Divergence,
+- [`PCD`](@ref), Persistent Contrastive Divergence (the default),
+- [`PTT`](@ref), equilibrium training by Parallel Trajectory Tempering.
 
-Each trainer has a single training loop: a plain `RBM` is trained as the equivalent stdRBM
+There is a single training loop. The methods differ only in how they sample the model for
+the negative phase of the gradient, and a plain `RBM` is trained as the equivalent stdRBM
 whose offsets and scales are fixed to zero and one, so the extra stdRBM steps below reduce
 to nothing for it.
 
@@ -27,37 +29,71 @@ The usual training workflow is:
 2. Prepare data with shape `(size(rbm.visible)..., nsamples)`.
 3. Call [`initialize!`](@ref) once on the data. For a stdRBM this also sets the offsets and
    scales from the data (`standardize(...)` to choose them instead).
-4. Train with [`pcd!`](@ref).
+4. Train with [`train!`](@ref).
 5. Monitor training with [`log_pseudolikelihood`](@ref), [`reconstruction_error`](@ref), or a callback.
 
-## Weighted data
+```julia
+train!(rbm, data; iters = 10_000, batchsize = 64)                    # PCD, one Gibbs step per update
+train!(rbm, data, PCD(; steps = 10); iters = 10_000, batchsize = 64)
+train!(rbm, data, CD(; steps = 10); iters = 10_000, batchsize = 64)
+```
 
-Plain, centered, and standardized [`pcd!`](@ref) accept optional per-sample
-weights through `wts`. Weights must be finite, positive reals: zero or
-negative weights fail validation with an `AssertionError`. Drop observations
-meant to be excluded (with their weights) before calling [`pcd!`](@ref).
+## How `train!` works
 
-## How `pcd!` works (plain `RBM`)
-
-At each training iteration, [`pcd!`](@ref) on `RBM`:
+At each training iteration, [`train!`](@ref):
 
 1. draws a mini-batch from data,
-2. advances persistent fantasy particles by Gibbs updates (`steps`),
+2. asks the training method for samples of the model,
 3. computes positive and negative phase gradients (`∂d - ∂m`),
 4. applies optional regularization,
 5. updates parameters through an `Optimisers.jl` rule,
 6. reapplies gauge constraints (`zerosum!`, `rescale_weights!` when enabled).
 
-### Important arguments for `pcd!(rbm::RBM, data; ...)`
+### Training methods
+
+A method is a plain description of how to sample the model, such as `PCD(; steps = 10)`. It
+holds no state:
+
+- [`CD`](@ref)`(; steps = 1)` starts the chains at the mini-batch at every update, and
+  runs `steps` Gibbs steps.
+- [`PCD`](@ref)`(; steps = 1)` keeps persistent chains (fantasy particles) across updates,
+  each of which runs `steps` Gibbs steps.
+- [`PTT`](@ref) keeps the persistent chains at equilibrium: see
+  [Equilibrium training with `PTT`](@ref ptt_training).
+
+### Training states
+
+What a run remembers is its *state*: the method, the state of the optimiser, the
+parameters that it updates, and what the method keeps between updates. Each method has its
+own type of state: [`CDState`](@ref), [`PCDState`](@ref) with the persistent chains in
+`state.chains`, and [`PTTState`](@ref) with the ladder in `state.ladder`.
+
+`train!` returns the state. Given a state instead of a method, it continues that run:
+
+```julia
+state = train!(rbm, data, PCD(; steps = 10); iters = 1000, batchsize = 64)
+train!(rbm, data, state; iters = 1000, batchsize = 64) # 1000 more updates, with the same chains and optimiser
+```
+
+Given a method, `train!` starts a new run with the optimiser rule `optim` and as many
+chains as the mini-batch. To choose otherwise, build the state with
+[`init_training`](@ref), or with the constructor of the state to provide the chains
+themselves:
+
+```julia
+state = init_training(PCD(), rbm, 1000; optim = Adam(1e-4)) # 1000 chains
+state = init_training(PCD(), rbm, 64; ps = (; w = rbm.w))   # optimize the weights only
+state = PCDState(PCD(), rbm, chains)                        # these chains
+train!(rbm, data, state; iters = 1000, batchsize = 64)
+```
+
+### Important arguments for `train!(rbm, data, method; ...)`
 
 - Optimization:
   - `iters`: number of completed parameter updates (callbacks see `iter = 1:iters`),
   - `batchsize`: mini-batch size,
-  - `optim`: optimizer rule (default `Adam()`),
-  - `state`, `ps`: optimizer internals/state containers.
-- Sampling:
-  - `steps`: Gibbs steps for fantasy-chain updates per iteration,
-  - `vm`: initial fantasy particles.
+  - `optim`: optimizer rule of a new run (default `Adam()`; `Adam(1e-4)` for `PTT`). A
+    run that continues from a state keeps the optimiser of the state.
 - Data handling:
   - `wts`: optional finite, positive sample weights,
   - `moments`: data sufficient statistics (defaults to layer moments from `data`).
@@ -67,19 +103,26 @@ At each training iteration, [`pcd!`](@ref) on `RBM`:
   - `zerosum` (Potts-family gauge),
   - `rescale` (weight normalization, mainly relevant for continuous hidden units).
 - Monitoring:
-  - `callback`: called at every update as `callback(; rbm, optim, state, ps, iter, vd, wd, ∂, vm)`,
-    where `wd` are the weights of the current mini-batch (lazy uniform weights if `wts`
-    was not given) and `∂` the gradient. Define callbacks with a trailing `_...` slurp
-    (e.g. `callback(; rbm, iter, _...) = ...`) to stay robust if more keywords are added.
+  - `callback`: called at every update as `callback(; rbm, state, iter, vd, wd, ∂, vm)`,
+    where `vd` and `wd` are the current mini-batch and its weights (lazy uniform weights
+    if `wts` was not given), `∂` the gradient, and `vm` the samples of the model. Define
+    callbacks with a trailing `_...` slurp (e.g. `callback(; rbm, iter, _...) = ...`) to
+    stay robust if more keywords are added.
 
-## Specialized `pcd!` for `StandardizedRBM` (stdRBM)
+## Weighted data
 
-`pcd!(rbm::StandardizedRBM, data; ...)` follows the same PCD backbone, with extra
-steps to keep the standardized parameterization stable during learning. It also trains a
-`CenteredRBM`, the special case whose scales stay fixed to one, so that only its offsets
-are fitted.
+[`train!`](@ref) accepts optional per-sample weights through `wts`, with every method and
+model. Weights must be finite, positive reals: zero or negative weights fail validation
+with an `AssertionError`. Drop observations meant to be excluded (with their weights)
+before calling [`train!`](@ref).
 
-In addition to the standard PCD updates, it:
+## Training a `StandardizedRBM` (stdRBM)
+
+For a `StandardizedRBM`, [`train!`](@ref) follows the same loop, with extra steps to keep
+the standardized parameterization stable during learning. It also trains a `CenteredRBM`,
+the special case whose scales stay fixed to one, so that only its offsets are fitted.
+
+In addition to the standard updates, it:
 
 1. sets the visible and hidden standardization from data before training
    (`standardize_visible_from_data!`, `standardize_hidden_from_v!`),
@@ -99,7 +142,7 @@ A plain `RBM` also accepts the stdRBM-specific arguments, which have no effect o
 
 ## [Regularization](@id regularization)
 
-The `regularization` keyword of [`pcd!`](@ref) and [`ptt!`](@ref) takes an
+The `regularization` keyword of [`train!`](@ref) takes an
 [`AbstractRegularizer`](@ref), a penalty added to the training objective:
 
 - [`L2FieldsRegularizer`](@ref)`(λ)`: L2 penalty on the visible fields,
@@ -113,7 +156,7 @@ The `regularization` keyword of [`pcd!`](@ref) and [`ptt!`](@ref) takes an
   `regularizer` to the standardized parameters themselves (see below).
 
 ```julia
-pcd!(rbm, data; regularization = CompositeRegularizer(L2WeightsRegularizer(1e-3), L2FieldsRegularizer(1e-2)))
+train!(rbm, data; regularization = CompositeRegularizer(L2WeightsRegularizer(1e-3), L2FieldsRegularizer(1e-2)))
 ```
 
 A regularizer defines the value of its penalty and the gradient of the penalty for a
@@ -141,11 +184,11 @@ the plain fields absorb the offsets, so a penalty on the fields also acts on the
 To penalize the standardized parameters themselves instead, wrap the regularizer in a
 `StandardizedParametersRegularizer`; a `CompositeRegularizer` can mix both.
 
-## [Equilibrium training with `ptt!`](@id ptt_training)
+## [Equilibrium training with `PTT`](@id ptt_training)
 
-On multimodal or scarce data, the persistent chains of [`pcd!`](@ref) can fall out of
+On multimodal or scarce data, the persistent chains of [`PCD`](@ref) can fall out of
 equilibrium (for instance, getting trapped in some of the modes), which biases the
-gradient. [`ptt!`](@ref) implements Parallel Trajectory Tempering
+gradient. [`PTT`](@ref) implements Parallel Trajectory Tempering
 ([Béreux, Decelle, Furtlehner, Seoane, 2026](https://arxiv.org/abs/2607.27077)), which
 keeps the chains at equilibrium by replica exchange with frozen checkpoints of the
 training trajectory itself:
@@ -153,13 +196,17 @@ training trajectory itself:
 ```julia
 rbm = BinaryRBM(Float32, 784, 200)
 initialize!(rbm, data)
-ladder = TrajectoryLadder(rbm; nchains = 1000)
-ptt!(rbm, data; ladder, batchsize = 500, iters = 10_000, steps = 10)
+state = init_training(PTT(; steps = 10), rbm, 1000) # 1000 chains
+train!(rbm, data, state; batchsize = 500, iters = 10_000)
+ladder = state.ladder
 log_likelihood(ladder, data) # with the partition function estimated by the ladder
 ladder.samples # equilibrium samples of the trained model
 ```
 
-The [`TrajectoryLadder`](@ref) holds the checkpoints and the persistent chains:
+The settings of the algorithm belong to the method, `PTT(; steps, sweeps, α, αmin, anneal,
+check, final_check)`, and what it learns along training to the
+[`TrajectoryLadder`](@ref) of its [`PTTState`](@ref), `state.ladder`, which holds the
+checkpoints and the persistent chains:
 
 1. It starts from the independent-site model obtained by setting the weights to zero,
    which is sampled exactly and has a known partition function, and builds checkpoints
@@ -172,7 +219,7 @@ The [`TrajectoryLadder`](@ref) holds the checkpoints and the persistent chains:
    of the autocorrelation time of the ladder level of the chains, as in the paper, and
    then collected into a new reservoir. To check that the reservoir is at equilibrium, a
    copy of all its samples runs `check` Gibbs steps (10 000 by default; `final_check`,
-   ten times as many by default, at the freeze that ends a run), and `ptt!` warns if the
+   ten times as many by default, at the freeze that ends a run), and `train!` warns if the
    mean of any visible or hidden unit, or the mean free energy, drifts significantly (a
    paired test over the samples, with a Bonferroni correction over the units;
    `ladder.drift` records the drift). The check sees only drift that develops within its
@@ -189,26 +236,27 @@ The [`TrajectoryLadder`](@ref) holds the checkpoints and the persistent chains:
    repeat the rejected step. As in the reference implementation, the halving is
    permanent: letting the learning rate grow back at later checkpoints gave several times
    more rejections, and checkpoints frozen at excursions of the model away from the data.
-   Rejections can thus stall training, and `ptt!` warns after repeated halvings. On
+   Rejections can thus stall training, and `train!` warns after repeated halvings. On
    clustered data, an optimiser with momentum, such as `Nesterov` or `Adam`, can make
    the model oscillate across a phase transition, so that its updates keep being
    rejected, whatever its initial learning rate; plain gradient descent (`Descent`)
    can then train through.
 6. For discrete visible units, if the distinct configurations of a minibatch have total
    probability above `exp(10)` under `log_partition(ladder)`, which proves that the ladder
-   lost track of the mass of the model, `ptt!` restores the model to the last checkpoint
+   lost track of the mass of the model, `train!` restores the model to the last checkpoint
    and throws. Training can then continue with the same ladder and a smaller learning
-   rate, as the paper recommends when its acceptance checks fail.
+   rate (`PTTState(method, rbm, ladder; optim)`), as the paper recommends when its
+   acceptance checks fail.
 
-`ptt!` trains plain `RBM`s and stdRBMs from scratch, starting from
-[`initialize!`](@ref). It accepts the keywords of [`pcd!`](@ref), plus the `ladder`, and
-handles the offsets and scales of a stdRBM as `pcd!` does; its callback also receives the
-ladder as `ladder`. The optimiser must have a learning rate `eta`. To continue training,
-pass the ladder of the previous run: without it, `ptt!` builds a new one. The paper uses
-[`CossimDescent`](@ref), a gradient descent whose learning rate adapts to the alignment
-of successive gradients. The default optimiser is `Adam(1e-4)`, a tenth of the learning
-rate of `pcd!`'s `Adam()`, whose larger steps can be rejected from the first update and
-freeze a checkpoint every few updates. On four protein and RNA families, it reached the
+`PTT` trains plain `RBM`s and stdRBMs from scratch, starting from
+[`initialize!`](@ref), with the keywords of [`train!`](@ref), and handles the offsets and
+scales of a stdRBM like the other methods. The optimiser must have a learning rate `eta`.
+To continue training, pass the state of the previous run: given the method instead,
+`train!` builds a new ladder. The paper uses [`CossimDescent`](@ref), a gradient descent
+whose learning rate adapts to the alignment of successive gradients. The default optimiser
+is `Adam(1e-4)`, a tenth of the learning rate of the `Adam()` of the other methods, whose
+larger steps can be rejected from the first update and freeze a checkpoint every few
+updates. On four protein and RNA families, it reached the
 best or tied best validation log-likelihood after 100k updates, compared with
 `Descent(1e-2)` and `CossimDescent`, at the cost of more checkpoints.
 
@@ -221,14 +269,14 @@ nor the checkpoints go, such as a mode of the data abandoned at a phase transiti
 basins dug faster than Gibbs sampling reaches them. The exchanges keep the chains where
 the reservoir goes (a chain is replaced by a reservoir sample every sweep or two), so they
 never travel far enough to find such basins, and the gradient never suppresses them,
-whereas the chains of [`pcd!`](@ref), which move by Gibbs sampling alone, fall into them.
+whereas the chains of [`PCD`](@ref), which move by Gibbs sampling alone, fall into them.
 Three things help:
 
-- *Free chains*: `TrajectoryLadder(rbm; nchains, nfree)` adds `nfree` chains that are never
-  exchanged with the reservoir, but sampled by Gibbs sampling alone, like the chains of
-  `pcd!`, and join the chains of the ladder in the negative phase. They fall into the
+- *Free chains*: `init_training(method, rbm, nchains; nfree)` adds `nfree` chains that are
+  never exchanged with the reservoir, but sampled by Gibbs sampling alone, like the chains
+  of `PCD`, and join the chains of the ladder in the negative phase. They fall into the
   basins that training digs, so that the gradient suppresses them. They are not at
-  equilibrium, so they bias the gradient as the chains of `pcd!` do, in proportion to
+  equilibrium, so they bias the gradient as the chains of `PCD` do, in proportion to
   their share `nfree / (nchains + nfree)` of the negative phase; the ladder's samples and
   log-partition functions do not use them.
 - More Gibbs steps per update (`steps`), or a smaller learning rate, help the chains keep
@@ -254,19 +302,18 @@ checkpoints give more accurate estimates. Like `log_partition(ladder)`, they nor
 differ by a constant, which must be added to the estimates to normalize them (see
 [`log_partition(ladder)`](@ref log_partition(::TrajectoryLadder))).
 
-Before returning, `ptt!` freezes the trained model as the last checkpoint, so that
+Before returning, `train!` freezes the trained model as the last checkpoint, so that
 `ladder.samples` are equilibrium samples of the model itself and `log_partition(ladder)` its
 log-partition function, as far as the check of `final_check` Gibbs steps can tell; the paper
 samples its trained models this way. The freeze follows the rules of an update: if it is
 rejected, the model is restored to the last checkpoint and the learning rate is halved.
 Every run thus ends with a checkpoint and the longer check, so continue training in a few
 long runs rather than many short ones. To evaluate the model during a run, for instance for
-model selection, `freeze!(ladder; steps, check)` freezes it in the same way from the
-callback.
+model selection, `freeze!(state)` freezes it in the same way from the callback.
 
 ## Practical tuning guidelines
 
-- Start with `steps=1`; increase only if fantasy chains mix too slowly.
+- Start with `PCD()`, of one Gibbs step per update; increase `steps` only if fantasy chains mix too slowly.
 - Use `batchsize` large enough for stable gradients but small enough for memory limits.
 - Track a metric in `callback` every N iterations instead of every update if evaluation is expensive.
 - When using stdRBM, tune `damping` conservatively (small values adapt statistics more smoothly).

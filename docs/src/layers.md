@@ -112,7 +112,7 @@ The conversions between parameterizations are given by:
 
 Every `pReLU` value of ``\eta`` must be finite and strictly inside the open
 interval ``(-1, 1)``: construction and evaluation reject invalid values, and
-[`pcd!`](@ref) stops if an optimizer update crosses the boundary. When asymmetry
+[`train!`](@ref) stops if an optimizer update crosses the boundary. When asymmetry
 is learned with an unconstrained optimizer, prefer `xReLU`, whose ``\xi`` is
 unbounded, or `nsReLU` when a fixed scale ``\gamma = 1`` is also desired.
 

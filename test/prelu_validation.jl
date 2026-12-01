@@ -1,6 +1,6 @@
 using Optimisers: Descent
 using RestrictedBoltzmannMachines: Binary, RBM, CenteredRBM, cgfs, moments_from_inputs, pReLU,
-    pcd!, standardize, xReLU, ∂energy_from_moments
+    train!, PCD, PCDState, standardize, xReLU, ∂energy_from_moments
 using FillArrays: Trues
 using Test: @test, @testset
 
@@ -38,9 +38,9 @@ function run_pcd!(
         ::Val{:plain}, rbm, data, vm;
         iters::Int, callback, wts = Trues(size(data, ndims(data))), optim = Descent(1.0e-3),
     )
-    return pcd!(
-        rbm, data;
-        batchsize = 1, iters, steps = 0, vm, callback, wts, optim,
+    return train!(
+        rbm, data, PCDState(PCD(; steps = 0), rbm, vm; optim);
+        batchsize = 1, iters, callback, wts,
         rescale = false, zerosum = false,
     )
 end
@@ -49,26 +49,26 @@ function run_pcd!(
         ::Union{Val{:centered}, Val{:standardized}}, rbm, data, vm;
         iters::Int, callback, wts = Trues(size(data, ndims(data))), optim = Descent(1.0e-3),
     )
-    return pcd!(
-        rbm, data;
-        batchsize = 1, iters, steps = 0, vm, callback, wts, optim,
+    return train!(
+        rbm, data, PCDState(PCD(; steps = 0), rbm, vm; optim);
+        batchsize = 1, iters, callback, wts,
         rescale = false, zerosum = false,
         damping = 0, ϵv = 1,
     )
 end
 
 function run_pcd_with_default_vm!(::Val{:plain}, rbm, data; callback)
-    return pcd!(
-        rbm, data;
-        batchsize = 1, iters = 0, steps = 0, callback,
+    return train!(
+        rbm, data, PCD(; steps = 0);
+        batchsize = 1, iters = 0, callback,
         rescale = false, zerosum = false,
     )
 end
 
 function run_pcd_with_default_vm!(::Union{Val{:centered}, Val{:standardized}}, rbm, data; callback)
-    return pcd!(
-        rbm, data;
-        batchsize = 1, iters = 0, steps = 0, callback,
+    return train!(
+        rbm, data, PCD(; steps = 0);
+        batchsize = 1, iters = 0, callback,
         rescale = false, zerosum = false,
         damping = 0, ϵv = 1,
     )

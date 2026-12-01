@@ -56,7 +56,8 @@ include("metropolis.jl")
 include("standardized.jl")
 include("centered.jl")
 
-include("train/pcd.jl")
+include("train/train.jl")
+include("train/cd.jl")
 include("train/cossim.jl")
 include("train/ptt.jl")
 
@@ -96,7 +97,10 @@ public RBM, CenteredRBM, StandardizedRBM
 public Binary, Spin, Potts, Gaussian, ReLU, dReLU, pReLU, xReLU, nsReLU, PottsGumbel
 public BinaryRBM, SpinRBM, GaussianRBM, HopfieldRBM,
     CenteredBinaryRBM, BinaryStandardizedRBM, SpinStandardizedRBM
-public pcd!, initialize!
+public train!, initialize!
+public AbstractTrainingMethod, CD, PCD
+public AbstractTrainingState, CDState, PCDState
+public init_training, negative_samples!, default_optimiser, validate_training, finalize_training!
 public log_pseudolikelihood, log_partition, log_likelihood, aise, raise
 public energy, free_energy, interaction_energy
 public sample_v_from_h, sample_h_from_v, sample_v_from_v, sample_h_from_h
