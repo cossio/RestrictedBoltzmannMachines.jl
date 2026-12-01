@@ -36,6 +36,8 @@ Random.rand!(A::JLArray) = Random.rand!(Random.default_rng(), A)
 # them as host code. CUDA.jl compiles `SpecialFunctions.erfcx` to a device intrinsic, which
 # the ReLU layers need (also through `logerfc` and `logerfcx`). POCL provides `erfc` but not
 # `erfcx`, and rejects the C library call of the host method. Emulate the CUDA.jl override.
+# Reported upstream at https://github.com/JuliaGPU/GPUArrays.jl/issues/877; this emulation
+# can be removed once that is fixed.
 @static if pkgversion(JLArrays) ≥ v"0.5"
     # erfcx(x) = exp(x^2) erfc(x), continued for large x, where `erfc` underflows, by Laplace's
     # fraction √π erfcx(x) = 1 / (x + (1/2) / (x + (2/2) / (x + (3/2) / (x + ...)))). Within
