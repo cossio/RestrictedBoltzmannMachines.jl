@@ -1,60 +1,45 @@
 #= Training by stochastic gradient ascent of the log-likelihood. The gradient is the
 difference between a positive phase, an average over the data, and a negative phase, an
 average over the model. Training methods differ only in how they sample the model for the
-negative phase, so `train!` is a single loop, which asks the method for those samples. =#
+negative phase, so `train!` is a single loop, which asks the method for those samples.
+
+Methods follow the design of the rules of Optimisers.jl. A method, like a rule, describes
+what to do and holds no state; `init_sampler` builds what it remembers, as `Optimisers.init`
+does for a rule; and `negative_samples!` advances it, as `Optimisers.apply!` does. =#
 
 """
     AbstractTrainingMethod
 
 Supertype of the methods of [`train!`](@ref): [`CD`](@ref), [`PCD`](@ref) and
 [`PTT`](@ref). A method describes how to sample the model for the negative phase of the
-gradient, and holds no state: what a run remembers is kept in the
-[`AbstractTrainingState`](@ref) of the method, built by [`init_training`](@ref).
+gradient, and holds no state: what it remembers between updates, such as persistent
+chains, is its *sampler*.
+
+A new method `M <: AbstractTrainingMethod` implements:
+
+- [`init_sampler(::M, rbm, nchains)`](@ref init_sampler), its sampler,
+- [`negative_samples!(::M, sampler, rbm, vd)`](@ref negative_samples!), the samples of the
+  negative phase of one update,
+
+and, to prefer another optimiser than `Adam()`,
+[`default_optimiser(::M)`](@ref default_optimiser).
 """
 abstract type AbstractTrainingMethod end
 
 """
-    AbstractTrainingState
+    init_sampler(method, rbm, nchains)
 
-Supertype of the states of [`train!`](@ref), one per [`AbstractTrainingMethod`](@ref):
-[`CDState`](@ref), [`PCDState`](@ref) and [`PTTState`](@ref). A state is what a run leaves
-behind, and what the next one continues from. Every state has the fields
-
-- `method`: the training method,
-- `optimiser`: the state of the optimiser rule (see `Optimisers.setup`),
-- `ps`: the parameters that the optimiser updates,
-
-and whatever else its method remembers between updates, such as persistent chains.
-`train!` updates the state in place, and reassigns `optimiser` and `ps` at every update.
-
-A new method `M <: AbstractTrainingMethod` with state `S <: AbstractTrainingState`
-implements:
-
-- [`init_training(::M, rbm, nchains; optim, ps)`](@ref init_training), which returns an `S`,
-- [`negative_samples!(::S, rbm, vd)`](@ref negative_samples!), the samples of the negative
-  phase of one update,
-
-and, if the defaults do not suit it, [`default_optimiser(::M)`](@ref default_optimiser),
-[`validate_training(::S, rbm)`](@ref validate_training) and
-[`finalize_training!(::S, rbm)`](@ref finalize_training!).
+The sampler of the training `method` for `rbm`, with `nchains` chains: what the method
+remembers between the updates of [`train!`](@ref).
 """
-abstract type AbstractTrainingState end
+function init_sampler end
 
 """
-    init_training(method, rbm, nchains; optim = default_optimiser(method), ps)
+    negative_samples!(method, sampler, rbm, vd)
 
-The [`AbstractTrainingState`](@ref) of a new run that trains `rbm` with the training
-`method`, sampling the model with `nchains` chains, and the optimiser rule `optim`.
-[`train!`](@ref) builds it when given a method; build it yourself to choose `nchains`, or
-the parameters `ps` to optimize (by default, those of both layers and the weights).
-"""
-function init_training end
-
-"""
-    negative_samples!(state, rbm, vd)
-
-Advances the sampler of `state` by one update of [`train!`](@ref), and returns samples of
-`rbm` for the negative phase of the gradient. `vd` is the mini-batch of the update.
+Advances the `sampler` of the training `method` by one update of [`train!`](@ref), and
+returns samples of `rbm` for the negative phase of the gradient. `vd` is the mini-batch of
+the update.
 """
 function negative_samples! end
 
@@ -67,19 +52,32 @@ The optimiser rule of [`train!`](@ref) with the training `method`, unless given 
 default_optimiser(::AbstractTrainingMethod) = Adam()
 
 """
-    validate_training(state, rbm)
+    TrainingState(method, sampler, optimiser, ps)
 
-Throws an `ArgumentError` if `rbm` cannot be trained from `state`. [`train!`](@ref) calls
-it before changing anything.
-"""
-validate_training(::AbstractTrainingState, rbm) = nothing
+What a run of [`train!`](@ref) returns, and what the next one continues from:
 
+- `method`: the [`AbstractTrainingMethod`](@ref),
+- `sampler`: its sampler (see [`init_sampler`](@ref)),
+- `optimiser`: the state of the optimiser rule (see `Optimisers.setup`),
+- `ps`: the parameters that the optimiser updates.
 """
-    finalize_training!(state, rbm)
+mutable struct TrainingState{M <: AbstractTrainingMethod, S, O, P}
+    const method::M
+    const sampler::S
+    optimiser::O
+    ps::P
+end
 
-Called by [`train!`](@ref) after its last update. Does nothing by default.
-"""
-finalize_training!(::AbstractTrainingState, rbm) = nothing
+#= `train!` calls these three on the training state. A method only samples, unless it
+specializes them for `TrainingState{<:ItsType}`, as PTT does to adapt the optimiser. =#
+negative_samples!(state::TrainingState, rbm, vd::AbstractArray) =
+    negative_samples!(state.method, state.sampler, rbm, vd)
+
+# throws an `ArgumentError` if `rbm` cannot be trained from `state`, before anything changes
+validate_training(::TrainingState, rbm) = nothing
+
+# called after the last update of a run
+finalize_training!(::TrainingState, rbm) = nothing
 
 # the parameters that `train!` optimizes by default
 _parameters(rbm) = (; visible = rbm.visible.par, hidden = rbm.hidden.par, w = rbm.w)
@@ -96,10 +94,9 @@ constraints, and updates the model parameters with an `Optimisers.jl` rule. The 
 is the difference between an average over the mini-batch and an average over samples of
 the model, which the training method draws.
 
-Given a `method`, [`CD`](@ref), [`PCD`](@ref) or [`PTT`](@ref), `train!` starts a new run,
-with the optimiser rule `optim` and `min(batchsize, nsamples)` chains (see
-[`init_training`](@ref)). Given the `state` that a run returned, it continues that run,
-with the method, the optimiser and the chains of the state, which it updates:
+Given a `method`, [`CD`](@ref), [`PCD`](@ref) or [`PTT`](@ref), `train!` starts a new run.
+Given the [`TrainingState`](@ref) that a run returned, it continues that run, with the
+method, the sampler and the optimiser of the state, which it updates:
 
 ```julia
 state = train!(rbm, data, PCD(; steps = 10); iters = 1000, batchsize = 64)
@@ -126,7 +123,15 @@ train!(rbm, data, state; iters = 1000, batchsize = 64) # 1000 more updates
   gradient, and `vm` the samples of the model. Slurp unused keywords with a trailing
   `_...`.
 
-Returns the `state`, an [`AbstractTrainingState`](@ref).
+A new run also takes:
+
+- `optim::AbstractRule=default_optimiser(method)`: optimizer rule from `Optimisers.jl`,
+  `Adam()` unless the method prefers another.
+- `ps`: the parameters to optimize. By default, those of both layers and the weights.
+- `sampler=init_sampler(method, rbm, min(batchsize, nsamples))`: the sampler of the
+  method, such as the persistent chains of [`PCD`](@ref).
+
+Returns the [`TrainingState`](@ref).
 
 A plain `RBM` is trained as the equivalent `StandardizedRBM` whose offsets and scales are
 fixed to zero and one (see the [`train!`](@ref) method for `StandardizedRBM`), so it also
@@ -134,14 +139,18 @@ accepts the standardization keywords `damping`, `ϵv` and `ϵh`, which have no e
 """
 function train!(
         rbm, data::AbstractArray, method::AbstractTrainingMethod = PCD();
-        batchsize::Int = 1, optim::AbstractRule = default_optimiser(method), kwargs...
+        batchsize::Int = 1,
+        optim::AbstractRule = default_optimiser(method),
+        ps = _parameters(rbm),
+        sampler = init_sampler(method, rbm, min(batchsize, _nsamples(data))),
+        kwargs...
     )
-    state = init_training(method, rbm, min(batchsize, _nsamples(data)); optim)
+    state = TrainingState(method, sampler, setup(optim, ps), ps)
     return train!(rbm, data, state; batchsize, kwargs...)
 end
 
 function train!(
-        rbm::RBM, data::AbstractArray, state::AbstractTrainingState;
+        rbm::RBM, data::AbstractArray, state::TrainingState;
         callback = Returns(nothing), kwargs...
     )
     std_rbm = PlainStandardizedRBM(rbm) # shares the layers and weights of `rbm`
@@ -164,7 +173,7 @@ applies to the equivalent plain `RBM`, unless a regularizer is wrapped in a
 function train!(
         rbm::StandardizedRBM,
         data::AbstractArray,
-        state::AbstractTrainingState;
+        state::TrainingState;
         batchsize::Int = 1,
         iters::Int = 1,
         wts::AbstractVector{<:Real} = uniform_wts(rbm.visible, data),

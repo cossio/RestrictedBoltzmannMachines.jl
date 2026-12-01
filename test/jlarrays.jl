@@ -624,17 +624,15 @@ end
     standardized && (rbm = StandardizedRBM(rbm))
     jl_rbm = adapt(JLArray, rbm)
     jl_data = adapt(JLArray, data)
-    state = RBMs.init_training(
-        RBMs.PTT(; anneal = 5, check = 100), jl_rbm, 16;
-        nreservoir = 64, nfree = 8, optim = RBMs.CossimDescent(0.1, 1.0)
-    )
-    ladder = state.ladder
+    method = RBMs.PTT(; anneal = 5, check = 100)
+    ladder = RBMs.init_sampler(method, jl_rbm, 16; nreservoir = 64, nfree = 8)
     @test ladder.chains isa JLArray
     @test ladder.samples isa JLArray
     @test ladder.free isa JLArray
     @test isfinite(ladder.drift.z) && ladder.drift.steps == 100 # the equilibrium check ran on device arrays
     free₀ = copy(ladder.free)
-    @test train!(jl_rbm, jl_data, state; iters = 10, batchsize = 16) === state
+    state = train!(jl_rbm, jl_data, method; sampler = ladder, iters = 10, batchsize = 16, optim = RBMs.CossimDescent(0.1, 1.0))
+    @test state.sampler === ladder
     @test all(isfinite, adapt(Array, jl_rbm.w))
     @test adapt(Array, ladder.free) != adapt(Array, free₀) # the free chains were sampled
     @test ladder.drift.steps == 1000 # the final check

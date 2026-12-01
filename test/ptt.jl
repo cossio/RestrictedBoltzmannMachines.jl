@@ -7,7 +7,7 @@ using StatsBase: sample, Weights
 using EllipsisNotation: (..)
 using Optimisers: Adam, ClipGrad, Descent, Nesterov, setup, update!
 using RestrictedBoltzmannMachines: RBM, BinaryRBM, Binary, Spin, Potts, Gaussian, xReLU,
-    TrajectoryLadder, CossimDescent, PTT, PTTState, train!, init_training, freeze!, initialize!, free_energy,
+    TrajectoryLadder, CossimDescent, PTT, TrainingState, train!, init_sampler, freeze!, initialize!, free_energy,
     log_partition, log_likelihood, collect_states, standardize, StandardizedRBM,
     unstandardize, delta_energy, rescale_hidden!, rescale_weights!, weight_norms,
     rescale_hidden_activations!, standardize_hidden!
@@ -253,8 +253,7 @@ suppresses it, and they leave it as it goes. =#
             free = exact_samples(states, p, nfree)
         )
         method = PTT(; steps = 2, α = 0, αmin = 0, check = 0, final_check = 0)
-        state = PTTState(method, rbm, ladder; optim = Descent(3.0e-3))
-        train!(rbm, data, state; batchsize = 500, iters = 5000)
+        train!(rbm, data, method; sampler = ladder, batchsize = 500, iters = 5000, optim = Descent(3.0e-3))
         @test iszero(ladder.rejections)
         nfree > 0 && @test iszero(mean(sum(ladder.free; dims = 1) .< 0))
         p_down(rbm)
@@ -346,21 +345,20 @@ end
     data = two_modes(8, 1000)
     initialize!(rbm, data)
     method = PTT(; α = 0.8, check = 1000) # frequent checkpoints
-    state = init_training(method, rbm, 500; optim = CossimDescent(0.02, 0.1))
-    @test state isa PTTState && state.method === method && iszero(state.halvings)
-    ladder = state.ladder
-    @test ladder.rbm === rbm
+    ladder = init_sampler(method, rbm, 500)
+    @test ladder isa TrajectoryLadder && ladder.rbm === rbm && iszero(ladder.halvings)
     K₀ = length(ladder.checkpoints)
     ll₀ = mean(RBMs.log_likelihood(rbm, data))
     nfrozen = Ref(0)
-    @test state === train!(
-        rbm, data, state; batchsize = 100, iters = 1000,
+    state = train!(
+        rbm, data, method; sampler = ladder, batchsize = 100, iters = 1000, optim = CossimDescent(0.02, 0.1),
         callback = (; vm, state, iter, kw...) -> begin
-            @assert kw[:rbm] === rbm && vm === ladder.chains && state.ladder === ladder
-            iter == 500 && @test freeze!(state) # e.g. to evaluate the model during training
+            @assert kw[:rbm] === rbm && vm === ladder.chains && state.sampler === ladder
+            iter == 500 && @test freeze!(state.method, state.sampler) # e.g. to evaluate the model during training
             nfrozen[] = length(ladder.checkpoints)
         end,
     )
+    @test state isa TrainingState{PTT} && state.method === method && state.sampler === ladder
     @test nfrozen[] > K₀ + 1 # checkpoints frozen along training, besides the explicit one
     @test length(ladder.checkpoints) == nfrozen[] + 1 # and the trained model, frozen last
     @test last(ladder.checkpoints).w == rbm.w
@@ -384,8 +382,8 @@ end
 
     other = BinaryRBM(8, 4)
     @test_throws ArgumentError train!(other, data, state; batchsize = 100)
-    no_learning_rate = PTTState(method, rbm, ladder; optim = ClipGrad())
-    @test_throws ArgumentError train!(rbm, data, no_learning_rate; batchsize = 100)
+    @test_throws ArgumentError train!(rbm, data, method; sampler = ladder, batchsize = 100, optim = ClipGrad()) # no learning rate
+    @test_throws ArgumentError train!(rbm, data, method; sampler = ladder.chains, batchsize = 100) # not a ladder
 end
 
 # given the method, `train!` builds the ladder, with as many chains as the minibatch
@@ -395,9 +393,9 @@ end
     data = two_modes(8, 1000)
     initialize!(rbm, data)
     state = train!(rbm, data, PTT(; check = 100); batchsize = 50, iters = 20)
-    @test state isa PTTState
+    @test state isa TrainingState{PTT}
     @test state.optimiser.w.rule == Adam(1.0e-4)
-    ladder = state.ladder
+    ladder = state.sampler
     @test ladder.rbm === rbm
     @test size(ladder.chains) == (8, 50) && size(ladder.samples) == (8, 500) && size(ladder.free) == (8, 0)
     @test last(ladder.checkpoints).w == rbm.w # frozen last
@@ -421,13 +419,13 @@ checkpoint, in its own parametrization, must still match exact enumeration. =#
     )
     data = two_modes(8, 1000)
     initialize!(rbm, data)
-    state = init_training(PTT(; α = 0.8, check = 1000), rbm, 500; optim = Adam(1.0e-3)) # frequent checkpoints
-    ladder = state.ladder
+    method = PTT(; α = 0.8, check = 1000) # frequent checkpoints
+    ladder = init_sampler(method, rbm, 500)
     K₀ = length(ladder.checkpoints)
     ll₀ = mean(RBMs.log_likelihood(rbm, data))
     train!(
-        rbm, data, state; batchsize = 100, iters = 1000,
-        callback = (; state, iter, _...) -> iter == 500 && @test(freeze!(state)),
+        rbm, data, method; sampler = ladder, batchsize = 100, iters = 1000, optim = Adam(1.0e-3),
+        callback = (; state, iter, _...) -> iter == 500 && @test(freeze!(state.method, state.sampler)),
     )
     @test length(ladder.checkpoints) > K₀ + 2
     @test last(ladder.checkpoints).hidden.par == rbm.hidden.par
@@ -546,7 +544,7 @@ throws. Repeated configurations count once. =#
     @test_throws ErrorException RBMs._check_mass(ladder, states)
     @test rbm.w == last(ladder.checkpoints).w
     @test ladder.chains_F ≈ free_energy(rbm, ladder.chains)
-    @test_throws ErrorException train!(rbm, data, PTTState(method, rbm, ladder); batchsize = 100)
+    @test_throws ErrorException train!(rbm, data, method; sampler = ladder, batchsize = 100)
     # continuous visible units have densities, which this bound does not apply to
     gaussian = RBM(Gaussian(; θ = zeros(3), γ = ones(3)), Binary(; θ = zeros(2)), randn(3, 2) / 4)
     ladder = TrajectoryLadder(PTT(), gaussian; nchains = 100)
@@ -560,21 +558,20 @@ end
     initialize!(rbm, data)
     method = PTT(; check = 1000)
     η₀ = 2.0 # too large: rejected updates, in long runs without the optimiser reset
-    state = init_training(method, rbm, 500; optim = Nesterov(η₀, 0.9))
-    ladder = state.ladder
+    ladder = init_sampler(method, rbm, 500)
     η, rejected = [η₀], [false]
-    train!(
-        rbm, data, state; batchsize = 100, iters = 300,
+    state = train!(
+        rbm, data, method; sampler = ladder, batchsize = 100, iters = 300, optim = Nesterov(η₀, 0.9),
         callback = (; state, _...) -> begin
             push!(η, state.optimiser.w.rule.eta)
-            push!(rejected, state.ladder.rejections > 0)
+            push!(rejected, state.sampler.rejections > 0)
         end,
     )
     @test any(rejected)
     # each rejection halves the learning rate, for good
     @test all(t -> η[t] == (rejected[t] ? η[t - 1] / 2 : η[t - 1]), 2:length(η))
-    @test count(rejected) ≤ state.halvings ≤ count(rejected) + 1 # the last freeze can be rejected too
-    @test state.optimiser.w.rule.eta == η₀ / 2^state.halvings
+    @test count(rejected) ≤ ladder.halvings ≤ count(rejected) + 1 # the last freeze can be rejected too
+    @test state.optimiser.w.rule.eta == η₀ / 2^ladder.halvings
     # with momentum, training can stall after many halvings (see PTT), but the checkpoints
     # stay consistent (with steps this large, the chains can lag behind)
     @test all(isapprox.(ladder.logZ, log_partition.(ladder.checkpoints); atol = 0.2))
@@ -582,8 +579,9 @@ end
     # a learning rate this large takes over 10 halvings, which may stall training
     rbm = BinaryRBM(8, 4)
     initialize!(rbm, data)
-    state = init_training(method, rbm, 500; optim = Descent(1.0e4))
-    @test_logs (:warn, r"rejected 10 updates") match_mode = :any train!(rbm, data, state; batchsize = 100, iters = 100)
+    @test_logs (:warn, r"rejected 10 updates") match_mode = :any train!(
+        rbm, data, method; sampler = init_sampler(method, rbm, 500), batchsize = 100, iters = 100, optim = Descent(1.0e4)
+    )
 end
 
 #= The ladder level of a chain whose exchanges are accepted independently with probability
@@ -702,10 +700,10 @@ end
     states = enumerate_states(rbm.visible)
     exact_log_partition(model) = logsumexp(-free_energy(model, states))
     ll₀ = mean(-free_energy(rbm, data)) - exact_log_partition(rbm)
-    state = init_training(PTT(; α = 0.8, check = 1000), rbm, 500; optim = CossimDescent(0.02, 0.1)) # frequent checkpoints
-    ladder = state.ladder
+    method = PTT(; α = 0.8, check = 1000) # frequent checkpoints
+    ladder = init_sampler(method, rbm, 500)
     K₀ = length(ladder.checkpoints)
-    train!(rbm, data, state; batchsize = 100, iters = 1000)
+    train!(rbm, data, method; sampler = ladder, batchsize = 100, iters = 1000, optim = CossimDescent(0.02, 0.1))
     @test length(ladder.checkpoints) > K₀
     @test mean(log_likelihood(ladder, data)) > ll₀ + 0.5
     @test log_partition(ladder) ≈ exact_log_partition(rbm) atol = 0.05

@@ -14,7 +14,7 @@ using RestrictedBoltzmannMachines: generate_sequences
 using RestrictedBoltzmannMachines: log_partition
 using RestrictedBoltzmannMachines: mean_h_from_v, mean_v_from_h, var_h_from_v, var_v_from_h
 using RestrictedBoltzmannMachines: mirror
-using RestrictedBoltzmannMachines: train!, PCD, init_training, regularization_penalty
+using RestrictedBoltzmannMachines: train!, PCD, regularization_penalty
 using RestrictedBoltzmannMachines: sample_h_from_h, sample_v_from_v
 using RestrictedBoltzmannMachines: standardize, unstandardize, standardize!, unstandardized_weights
 using RestrictedBoltzmannMachines: standardize_hidden, standardize_visible
@@ -239,8 +239,12 @@ end
     data[:, 3:4] .= -data[:, 1:2] # ensure data has zero mean
     @test iszero(mean(data; dims = 2))
 
-    state = init_training(PCD(; steps = 10), rbm, 4; ps = (; w = rbm.w)) # train only weights
-    train!(rbm, data, state; batchsize = 4, iters = 1000, ϵv = 1.0f-1, ϵh = 0.0f0, damping = 1.0f-1)
+    train!(
+        rbm, data, PCD(; steps = 10);
+        ps = (; w = rbm.w), # train only weights
+        batchsize = 4, iters = 1000,
+        ϵv = 1.0f-1, ϵh = 0.0f0, damping = 1.0f-1
+    )
 
     # The fields are not exactly zero because centering introduces minor numerical fluctuations.
     @test norm(rbm.visible.θ) < 1.0e-13

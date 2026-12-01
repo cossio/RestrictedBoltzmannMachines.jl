@@ -1,6 +1,6 @@
 using Optimisers: Descent
 using RestrictedBoltzmannMachines: Binary, RBM, CenteredRBM, cgfs, moments_from_inputs, pReLU,
-    train!, PCD, PCDState, standardize, xReLU, ∂energy_from_moments
+    train!, PCD, standardize, xReLU, ∂energy_from_moments
 using FillArrays: Trues
 using Test: @test, @testset
 
@@ -39,8 +39,8 @@ function run_pcd!(
         iters::Int, callback, wts = Trues(size(data, ndims(data))), optim = Descent(1.0e-3),
     )
     return train!(
-        rbm, data, PCDState(PCD(; steps = 0), rbm, vm; optim);
-        batchsize = 1, iters, callback, wts,
+        rbm, data, PCD(; steps = 0);
+        batchsize = 1, iters, sampler = vm, callback, wts, optim,
         rescale = false, zerosum = false,
     )
 end
@@ -50,8 +50,8 @@ function run_pcd!(
         iters::Int, callback, wts = Trues(size(data, ndims(data))), optim = Descent(1.0e-3),
     )
     return train!(
-        rbm, data, PCDState(PCD(; steps = 0), rbm, vm; optim);
-        batchsize = 1, iters, callback, wts,
+        rbm, data, PCD(; steps = 0);
+        batchsize = 1, iters, sampler = vm, callback, wts, optim,
         rescale = false, zerosum = false,
         damping = 0, ϵv = 1,
     )

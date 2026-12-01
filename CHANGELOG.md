@@ -6,34 +6,33 @@ All notable changes to this project will be documented in this file. The format 
 
 - **Breaking**: a single function, `train!`, replaces `pcd!` and `ptt!`. The training
   method is an argument, `train!(rbm, data, method; ...)`: `PCD(; steps)` (the default),
-  `PTT(; ...)`, or the new `CD(; steps)`, Contrastive Divergence. A method only describes
-  what to do. What a run remembers is its state (`PCDState`, `CDState` or `PTTState`: the
-  method, the optimiser state, the parameters, and the chains or the ladder), which
-  `train!` returns in place of `(state, ps)`; `train!(rbm, data, state; ...)` continues
-  that run. To migrate:
+  `PTT(; ...)`, or the new `CD(; steps)`, Contrastive Divergence. As a rule of
+  Optimisers.jl, a method only describes what to do: what it remembers between updates is
+  its sampler (the chains of `PCD`, the `TrajectoryLadder` of `PTT`), built by
+  `init_sampler`. `train!` returns a `TrainingState`, with the method, its sampler, the
+  optimiser state and the parameters, in place of `(state, ps)`;
+  `train!(rbm, data, state; ...)` continues that run. To migrate:
   - `pcd!(rbm, data; steps = 10, kwargs...)` becomes
     `train!(rbm, data, PCD(; steps = 10); kwargs...)`, and `pcd!(rbm, data; kwargs...)`
     becomes `train!(rbm, data; kwargs...)`.
-  - The `vm`, `ps` and `state` keywords are gone. Build the state instead, with
-    `init_training(method, rbm, nchains; optim, ps)`, or with
-    `PCDState(method, rbm, chains; optim, ps)` to provide the chains, and pass it in place
-    of the method. A run that continues keeps the optimiser of its state, so it takes no
-    `optim`.
-  - `ptt!(rbm, data; ladder, kwargs...)` becomes `train!(rbm, data, state; kwargs...)` with
-    `state = init_training(PTT(; ...), rbm, nchains; nreservoir, nfree, optim)`, whose
-    ladder is `state.ladder`. The settings `steps`, `sweeps`, `α`, `αmin`, `anneal`,
-    `check` and `final_check` of `ptt!` and of the `TrajectoryLadder` constructor now
-    belong to `PTT(; ...)`: the ladder no longer has the fields `sweeps`, `α` and `αmin`,
-    and is built by `TrajectoryLadder(method, rbm; nchains, nreservoir, nfree)`.
-    `freeze!(ladder; steps, check)` becomes `freeze!(state; check)` or
-    `freeze!(method, ladder; check)`. The learning rate halvings are counted in
-    `state.halvings`, across the runs that continue from the state.
-  - Callbacks are called as `callback(; rbm, state, iter, vd, wd, ∂, vm)`: the optimiser
-    state is `state.optimiser`, the parameters `state.ps`, and the ladder `state.ladder`,
-    in place of the keywords `optim`, `state`, `ps` and `ladder`.
+  - The `vm` keyword is now `sampler`. In place of the `state` keyword, pass the
+    `TrainingState` of the previous run as third argument.
+  - `ptt!(rbm, data; ladder, kwargs...)` becomes
+    `train!(rbm, data, method; sampler = ladder, kwargs...)`, with `method = PTT(; ...)`
+    and `ladder = init_sampler(method, rbm, nchains; nreservoir, nfree)`. The settings
+    `steps`, `sweeps`, `α`, `αmin`, `anneal`, `check` and `final_check` of `ptt!` and of
+    the `TrajectoryLadder` constructor now belong to `PTT(; ...)`: the ladder no longer has
+    the fields `sweeps`, `α` and `αmin`, and is built by
+    `TrajectoryLadder(method, rbm; nchains, nreservoir, nfree)`.
+    `freeze!(ladder; steps, check)` becomes `freeze!(method, ladder; check)`. The learning
+    rate halvings are counted in `ladder.halvings`.
+  - Callbacks are called as `callback(; rbm, state, iter, vd, wd, ∂, vm)`, with the
+    `TrainingState` as `state`: the optimiser state is `state.optimiser`, the parameters
+    `state.ps`, and the ladder `state.sampler`, in place of the keywords `optim`, `state`,
+    `ps` and `ladder`.
 
-  A new training method is a subtype of `AbstractTrainingMethod`, with a state that is a
-  subtype of `AbstractTrainingState`, implementing `init_training` and `negative_samples!`.
+  A new training method is a subtype of `AbstractTrainingMethod` that implements
+  `init_sampler` and `negative_samples!`.
 
 ## 8.0.0
 

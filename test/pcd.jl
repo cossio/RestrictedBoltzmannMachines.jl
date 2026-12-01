@@ -9,7 +9,7 @@ using RestrictedBoltzmannMachines: RBM, Potts, Gaussian, StandardizedRBM, inputs
 using RestrictedBoltzmannMachines: standardize_hidden_from_inputs!, sample_h_from_v
 using RestrictedBoltzmannMachines: standardize_visible_from_data!, standardize_hidden_from_v!, unstandardize, standardize
 using RestrictedBoltzmannMachines: PlainStandardizedRBM
-using RestrictedBoltzmannMachines: CD, PCD, CDState, PCDState, init_training
+using RestrictedBoltzmannMachines: CD, PCD, TrainingState, init_sampler
 using FillArrays: Falses, Trues
 
 Random.seed!(23)
@@ -53,11 +53,11 @@ end
     @test keys(seen[]) == (:rbm, :state, :iter, :vd, :wd, :∂, :vm)
     @test seen[][:rbm] === rbm
     @test seen[][:state] === state
-    @test seen[][:vm] === state.chains
+    @test seen[][:vm] === state.sampler
 
     # PCD by default, with as many chains as the minibatch
-    @test state isa PCDState && state.method === PCD()
-    @test size(state.chains) == (2, 8)
+    @test state isa TrainingState{PCD} && state.method === PCD()
+    @test size(state.sampler) == (2, 8)
     @test state.ps == (; visible = rbm.visible.par, hidden = rbm.hidden.par, w = rbm.w)
     @test state.optimiser.w.rule == Adam()
 
@@ -69,37 +69,41 @@ end
     @test all(isfinite, rbm.hidden.par)
     @test all(isfinite, rbm.w)
 
-    # the optimiser belongs to the state, so a run that continues cannot change it
+    # a run that continues has its optimiser, parameters and sampler already
     @test_throws MethodError train!(rbm, data, state; optim = Descent())
+    @test_throws MethodError train!(rbm, data, state; sampler = state.sampler)
 end
 
-@testset "training states" begin
+@testset "choices of a new run" begin
     rbm = BinaryRBM(randn(4), randn(3), randn(4, 3))
     data = bitrand(4, 32)
 
-    # the number of chains, the optimiser and the parameters to optimize
-    state = init_training(PCD(; steps = 3), rbm, 5; optim = Descent(0.1), ps = (; w = rbm.w))
-    @test state isa PCDState && state.method === PCD(; steps = 3)
-    @test size(state.chains) == (4, 5)
-    @test state.optimiser.w.rule == Descent(0.1)
+    # the optimiser rule and the parameters to optimize
     θ = copy(rbm.visible.θ)
     w = copy(rbm.w)
-    train!(rbm, data, state; iters = 3, batchsize = 8)
+    state = train!(rbm, data, PCD(; steps = 3); iters = 3, batchsize = 8, optim = Descent(0.1), ps = (; w = rbm.w))
+    @test state.method === PCD(; steps = 3)
+    @test state.optimiser.w.rule == Descent(0.1)
     @test rbm.visible.θ == θ && rbm.w != w # only the weights are trained
 
-    # the chains
+    # the sampler: here, more chains than the minibatch, or given chains
+    chains = init_sampler(PCD(), rbm, 20)
+    @test size(chains) == (4, 20)
+    @test train!(rbm, data; iters = 3, batchsize = 8, sampler = chains).sampler === chains
     chains = bitrand(4, 7)
-    state = PCDState(PCD(), rbm, chains)
-    @test state.chains === chains
     before = copy(chains)
-    train!(rbm, data, state; iters = 3, batchsize = 8)
-    @test chains != before # sampled in place
+    state = train!(rbm, data; iters = 3, batchsize = 8, sampler = chains)
+    @test state.sampler === chains && chains != before # sampled in place
+
+    # the chains of a run continue under a new optimiser
+    state = train!(rbm, data, state.method; iters = 3, batchsize = 8, state.sampler, optim = Descent(0.1))
+    @test state.sampler === chains && state.optimiser.w.rule == Descent(0.1)
 
     # CD keeps no chains: those of the negative phase start at the minibatch
     seen = Ref{Any}(nothing)
     state = train!(rbm, data, CD(; steps = 2); iters = 2, batchsize = 8, callback = (; vd, vm, _...) -> (seen[] = (vd, vm)))
-    @test state isa CDState && state.method === CD(; steps = 2)
-    @test init_training(CD(), rbm, 8; optim = Descent(0.1)).optimiser.w.rule == Descent(0.1)
+    @test state isa TrainingState{CD} && state.method === CD(; steps = 2)
+    @test isnothing(state.sampler) && isnothing(init_sampler(CD(), rbm, 8))
     vd, vm = seen[]
     @test size(vm) == size(vd) == (4, 8)
     @test vm !== vd

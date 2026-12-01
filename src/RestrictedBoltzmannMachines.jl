@@ -98,9 +98,8 @@ public Binary, Spin, Potts, Gaussian, ReLU, dReLU, pReLU, xReLU, nsReLU, PottsGu
 public BinaryRBM, SpinRBM, GaussianRBM, HopfieldRBM,
     CenteredBinaryRBM, BinaryStandardizedRBM, SpinStandardizedRBM
 public train!, initialize!
-public AbstractTrainingMethod, CD, PCD
-public AbstractTrainingState, CDState, PCDState
-public init_training, negative_samples!, default_optimiser, validate_training, finalize_training!
+public AbstractTrainingMethod, CD, PCD, TrainingState
+public init_sampler, negative_samples!, default_optimiser
 public log_pseudolikelihood, log_partition, log_likelihood, aise, raise
 public energy, free_energy, interaction_energy
 public sample_v_from_h, sample_h_from_v, sample_v_from_v, sample_h_from_h

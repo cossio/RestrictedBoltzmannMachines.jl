@@ -7,7 +7,7 @@ import RestrictedBoltzmannMachines as RBMs
 using Test: @test, @testset
 using Optimisers: Nesterov, setup, update!
 using RestrictedBoltzmannMachines: RBM, BinaryRBM, Binary, Potts, PottsGumbel, StandardizedRBM,
-    TrajectoryLadder, CossimDescent, PTT, PTTState, train!, init_training, initialize!, free_energy, batchmean
+    TrajectoryLadder, CossimDescent, PTT, train!, init_sampler, initialize!, free_energy, batchmean
 
 Random.seed!(43)
 
@@ -102,9 +102,9 @@ Potts visible layers, as in sequence alignments, where the weights correct for p
     wts = [fill(1.0, n); fill(1.0e-3, n)]
     rbm = RBM(V((q, L)), Binary((2,)), zeros(q, L, 2))
     initialize!(rbm, data; wts)
-    state = init_training(PTT(; check = 1000), rbm, 200; nreservoir = 1000, optim = CossimDescent(0.05, 0.2))
-    ladder = state.ladder
-    train!(rbm, data, state; wts, batchsize = 100, iters = 400)
+    method = PTT(; check = 1000)
+    ladder = init_sampler(method, rbm, 200; nreservoir = 1000)
+    train!(rbm, data, method; sampler = ladder, wts, batchsize = 100, iters = 400, optim = CossimDescent(0.05, 0.2))
     μ_model = batchmean(rbm.visible, RBMs.sample_v_from_v(rbm, ladder.samples; steps = 20))
     μ_weighted = batchmean(rbm.visible, data; wts)
     μ_unweighted = batchmean(rbm.visible, data)
@@ -122,9 +122,9 @@ unit scales, so both calls must produce the same model from the same random stre
         rbm = BinaryRBM(6, 3)
         initialize!(rbm, data)
         model = k == 1 ? rbm : RBMs.PlainStandardizedRBM(rbm)
-        state = init_training(PTT(; anneal = 20, check = 1000), model, 50; nreservoir = 200, optim = Nesterov(0.5, 0.9))
-        ladder = state.ladder
-        train!(model, data, state; batchsize = 50, iters = 60)
+        method = PTT(; anneal = 20, check = 1000)
+        ladder = init_sampler(method, model, 50; nreservoir = 200)
+        train!(model, data, method; sampler = ladder, batchsize = 50, iters = 60, optim = Nesterov(0.5, 0.9))
         (rbm.w, rbm.visible.θ, rbm.hidden.θ, ladder.logZ, ladder.chains)
     end
     @test all(results[1] .== results[2])
@@ -139,12 +139,14 @@ from the checkpoint: a displacement of exactly -(1 + ρ) η ∂, with the halved
     data[1:4, 1:250] .= 1
     rbm = BinaryRBM(8, 4)
     initialize!(rbm, data)
+    method = PTT(; check = 1000)
     ρ = 0.9
     checked = Ref(0)
     train!(
-        rbm, data, init_training(PTT(; check = 1000), rbm, 200; optim = Nesterov(10.0, ρ)); batchsize = 100, iters = 300,
+        rbm, data, method; sampler = init_sampler(method, rbm, 200), batchsize = 100, iters = 300, optim = Nesterov(10.0, ρ),
         callback = (; rbm, state, ∂, _...) -> begin
-            (; ladder, optimiser) = state
+            (; optimiser) = state
+            ladder = state.sampler
             if ladder.rejections > 0 # this iteration's step started from the restored checkpoint
                 η = optimiser.w.rule.eta
                 @test rbm.w ≈ last(ladder.checkpoints).w - (1 + ρ) * η * ∂.w

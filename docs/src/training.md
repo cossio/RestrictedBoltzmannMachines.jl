@@ -61,30 +61,32 @@ holds no state:
 - [`PTT`](@ref) keeps the persistent chains at equilibrium: see
   [Equilibrium training with `PTT`](@ref ptt_training).
 
-### Training states
+Methods follow the design of the rules of `Optimisers.jl`: what a method remembers between
+updates is its *sampler*, built by [`init_sampler`](@ref) as `Optimisers.init` builds the
+state of a rule, and advanced by [`negative_samples!`](@ref) as `Optimisers.apply!` does.
+The sampler of `PCD` is the array of chains, that of `PTT` its
+[`TrajectoryLadder`](@ref), and `CD` has none. These two functions are all that a new
+method implements.
 
-What a run remembers is its *state*: the method, the state of the optimiser, the
-parameters that it updates, and what the method keeps between updates. Each method has its
-own type of state: [`CDState`](@ref), [`PCDState`](@ref) with the persistent chains in
-`state.chains`, and [`PTTState`](@ref) with the ladder in `state.ladder`.
+### The training state
 
-`train!` returns the state. Given a state instead of a method, it continues that run:
+`train!` returns a [`TrainingState`](@ref), with four parts: the `method`, its `sampler`,
+the state of the `optimiser`, and the parameters `ps` that it updates. Given the state
+instead of a method, `train!` continues that run:
 
 ```julia
 state = train!(rbm, data, PCD(; steps = 10); iters = 1000, batchsize = 64)
 train!(rbm, data, state; iters = 1000, batchsize = 64) # 1000 more updates, with the same chains and optimiser
 ```
 
-Given a method, `train!` starts a new run with the optimiser rule `optim` and as many
-chains as the mini-batch. To choose otherwise, build the state with
-[`init_training`](@ref), or with the constructor of the state to provide the chains
-themselves:
+Given a method, `train!` starts a new run, with as many chains as the mini-batch. The
+keywords `optim`, `ps` and `sampler` choose otherwise:
 
 ```julia
-state = init_training(PCD(), rbm, 1000; optim = Adam(1e-4)) # 1000 chains
-state = init_training(PCD(), rbm, 64; ps = (; w = rbm.w))   # optimize the weights only
-state = PCDState(PCD(), rbm, chains)                        # these chains
-train!(rbm, data, state; iters = 1000, batchsize = 64)
+train!(rbm, data, PCD(); optim = Adam(1e-4), ps = (; w = rbm.w))  # optimize the weights only
+train!(rbm, data, PCD(); sampler = init_sampler(PCD(), rbm, 1000)) # 1000 chains
+train!(rbm, data, PCD(); sampler = chains)                         # these chains
+train!(rbm, data, state.method; state.sampler, optim = Adam(1e-4)) # the chains of a run, with a new optimiser
 ```
 
 ### Important arguments for `train!(rbm, data, method; ...)`
@@ -92,8 +94,10 @@ train!(rbm, data, state; iters = 1000, batchsize = 64)
 - Optimization:
   - `iters`: number of completed parameter updates (callbacks see `iter = 1:iters`),
   - `batchsize`: mini-batch size,
-  - `optim`: optimizer rule of a new run (default `Adam()`; `Adam(1e-4)` for `PTT`). A
-    run that continues from a state keeps the optimiser of the state.
+  - `optim`: optimizer rule of a new run (default `Adam()`; `Adam(1e-4)` for `PTT`),
+  - `ps`: the parameters that a new run optimizes (by default, all of them).
+- Sampling:
+  - `sampler`: the sampler of a new run, such as the initial chains of `PCD`.
 - Data handling:
   - `wts`: optional finite, positive sample weights,
   - `moments`: data sufficient statistics (defaults to layer moments from `data`).
@@ -196,17 +200,16 @@ training trajectory itself:
 ```julia
 rbm = BinaryRBM(Float32, 784, 200)
 initialize!(rbm, data)
-state = init_training(PTT(; steps = 10), rbm, 1000) # 1000 chains
-train!(rbm, data, state; batchsize = 500, iters = 10_000)
-ladder = state.ladder
+method = PTT(; steps = 10)
+ladder = init_sampler(method, rbm, 1000) # 1000 chains
+train!(rbm, data, method; sampler = ladder, batchsize = 500, iters = 10_000)
 log_likelihood(ladder, data) # with the partition function estimated by the ladder
 ladder.samples # equilibrium samples of the trained model
 ```
 
 The settings of the algorithm belong to the method, `PTT(; steps, sweeps, α, αmin, anneal,
-check, final_check)`, and what it learns along training to the
-[`TrajectoryLadder`](@ref) of its [`PTTState`](@ref), `state.ladder`, which holds the
-checkpoints and the persistent chains:
+check, final_check)`, and what it learns along training to its sampler, the
+[`TrajectoryLadder`](@ref), which holds the checkpoints and the persistent chains:
 
 1. It starts from the independent-site model obtained by setting the weights to zero,
    which is sampled exactly and has a known partition function, and builds checkpoints
@@ -245,14 +248,14 @@ checkpoints and the persistent chains:
    probability above `exp(10)` under `log_partition(ladder)`, which proves that the ladder
    lost track of the mass of the model, `train!` restores the model to the last checkpoint
    and throws. Training can then continue with the same ladder and a smaller learning
-   rate (`PTTState(method, rbm, ladder; optim)`), as the paper recommends when its
-   acceptance checks fail.
+   rate (`train!(rbm, data, method; sampler = ladder, optim)`), as the paper recommends
+   when its acceptance checks fail.
 
 `PTT` trains plain `RBM`s and stdRBMs from scratch, starting from
 [`initialize!`](@ref), with the keywords of [`train!`](@ref), and handles the offsets and
 scales of a stdRBM like the other methods. The optimiser must have a learning rate `eta`.
-To continue training, pass the state of the previous run: given the method instead,
-`train!` builds a new ladder. The paper uses [`CossimDescent`](@ref), a gradient descent
+To continue training, pass the state of the previous run, or its ladder as `sampler`:
+otherwise `train!` builds a new ladder. The paper uses [`CossimDescent`](@ref), a gradient descent
 whose learning rate adapts to the alignment of successive gradients. The default optimiser
 is `Adam(1e-4)`, a tenth of the learning rate of the `Adam()` of the other methods, whose
 larger steps can be rejected from the first update and freeze a checkpoint every few
@@ -272,7 +275,7 @@ never travel far enough to find such basins, and the gradient never suppresses t
 whereas the chains of [`PCD`](@ref), which move by Gibbs sampling alone, fall into them.
 Three things help:
 
-- *Free chains*: `init_training(method, rbm, nchains; nfree)` adds `nfree` chains that are
+- *Free chains*: `init_sampler(method, rbm, nchains; nfree)` adds `nfree` chains that are
   never exchanged with the reservoir, but sampled by Gibbs sampling alone, like the chains
   of `PCD`, and join the chains of the ladder in the negative phase. They fall into the
   basins that training digs, so that the gradient suppresses them. They are not at
@@ -309,7 +312,8 @@ samples its trained models this way. The freeze follows the rules of an update: 
 rejected, the model is restored to the last checkpoint and the learning rate is halved.
 Every run thus ends with a checkpoint and the longer check, so continue training in a few
 long runs rather than many short ones. To evaluate the model during a run, for instance for
-model selection, `freeze!(state)` freezes it in the same way from the callback.
+model selection, `freeze!(state.method, state.sampler)` freezes it in the same way from
+the callback.
 
 ## Practical tuning guidelines
 
