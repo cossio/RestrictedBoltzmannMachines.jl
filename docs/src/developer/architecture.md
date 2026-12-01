@@ -49,9 +49,11 @@ methods skip them through `_maybe_div` / `_maybe_mul`.
   interface; each file implements one layer type; `common.jl` has shared
   utilities.
 - `src/rbms/` — convenience constructors (`BinaryRBM`, `HopfieldRBM`, ...).
-- `src/train/` — training: `pcd.jl` (persistent contrastive divergence),
-  `ptt.jl` (parallel trajectory tempering, with the `CossimDescent` rule in
-  `cossim.jl`), `initialization.jl` (data-driven init), `gradient.jl`.
+- `src/train/` — training: `train.jl` (the `train!` loop, shared by all training
+  methods, and the interface that a method implements), `cd.jl` (contrastive
+  divergence), `pcd.jl` (persistent contrastive divergence), `ptt.jl` (parallel
+  trajectory tempering, with the `CossimDescent` rule in `cossim.jl`),
+  `initialization.jl` (data-driven init), `gradient.jl`.
 - `src/gauge/` — gauge transformations: `zerosum.jl`, `rescale_hidden.jl`,
   `shift_fields.jl`.
 - `src/util/` — linear algebra helpers, one-hot encoding, truncated normal

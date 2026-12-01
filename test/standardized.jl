@@ -14,7 +14,7 @@ using RestrictedBoltzmannMachines: generate_sequences
 using RestrictedBoltzmannMachines: log_partition
 using RestrictedBoltzmannMachines: mean_h_from_v, mean_v_from_h, var_h_from_v, var_v_from_h
 using RestrictedBoltzmannMachines: mirror
-using RestrictedBoltzmannMachines: pcd!, regularization_penalty
+using RestrictedBoltzmannMachines: train!, PCD, regularization_penalty
 using RestrictedBoltzmannMachines: sample_h_from_h, sample_v_from_v
 using RestrictedBoltzmannMachines: standardize, unstandardize, standardize!, unstandardized_weights
 using RestrictedBoltzmannMachines: standardize_hidden, standardize_visible
@@ -239,10 +239,10 @@ end
     data[:, 3:4] .= -data[:, 1:2] # ensure data has zero mean
     @test iszero(mean(data; dims = 2))
 
-    state, ps = pcd!(
-        rbm, data;
+    train!(
+        rbm, data, PCD(; steps = 10);
         ps = (; w = rbm.w), # train only weights
-        steps = 10, batchsize = 4, iters = 1000,
+        batchsize = 4, iters = 1000,
         ϵv = 1.0f-1, ϵh = 0.0f0, damping = 1.0f-1
     )
 
@@ -290,9 +290,9 @@ end
             ),
         )
         binary_rbm = standardize(BinaryRBM(zeros(2), zeros(1), fill(0.1, 2, 1)))
-        pcd!(
-            binary_rbm, data_binary;
-            wts, iters = 1, batchsize = 4, steps = 1,
+        train!(
+            binary_rbm, data_binary, PCD(; steps = 1);
+            wts, iters = 1, batchsize = 4,
         )
         @test binary_rbm.offset_v ≈ binary_offset
         @test binary_rbm.scale_v ≈ binary_scale
@@ -300,9 +300,9 @@ end
         potts_rbm = standardize(
             RBM(Potts((3, 1)), Binary((1,)), fill(0.1, 3, 1, 1))
         )
-        pcd!(
-            potts_rbm, data_potts;
-            wts, iters = 1, batchsize = 4, steps = 1,
+        train!(
+            potts_rbm, data_potts, PCD(; steps = 1);
+            wts, iters = 1, batchsize = 4,
         )
         @test potts_rbm.offset_v ≈ potts_offset
         @test potts_rbm.scale_v ≈ potts_scale
@@ -320,9 +320,9 @@ end
     end
 
     rbm = standardize(BinaryRBM(zeros(2), zeros(1), fill(0.1, 2, 1)))
-    pcd!(
-        rbm, binary_data;
-        ϵv = 0.04, iters = 1, batchsize = 4, steps = 1,
+    train!(
+        rbm, binary_data, PCD(; steps = 1);
+        ϵv = 0.04, iters = 1, batchsize = 4,
     )
     @test rbm.scale_v ≈ [0.2, √0.29]
     @test all(isfinite, rbm.visible.par)
@@ -350,8 +350,8 @@ end
         for via_pcd in (false, true)
             rbm = deepcopy(original)
             if via_pcd
-                # Even with no updates, pcd! standardizes both layers from the data.
-                pcd!(rbm, data; iters = 0)
+                # Even with no updates, train! standardizes both layers from the data.
+                train!(rbm, data; iters = 0)
             else
                 standardize_hidden_from_v!(rbm, data)
             end
@@ -363,7 +363,7 @@ end
         end
 
         rbm = deepcopy(original)
-        pcd!(rbm, data; iters = 1, batchsize = 3, steps = 1)
+        train!(rbm, data, PCD(; steps = 1); iters = 1, batchsize = 3)
         @test all(rbm.scale_h .> 0)
         for par in (
                 rbm.visible.par, rbm.hidden.par, rbm.w,

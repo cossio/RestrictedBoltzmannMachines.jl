@@ -21,7 +21,7 @@ using RestrictedBoltzmannMachines: RBM, CenteredRBM, StandardizedRBM, BinaryRBM,
     inputs_h_from_v, inputs_v_from_h, mean_h_from_v, mean_v_from_h,
     sample_h_from_v, sample_v_from_h, sample_v_from_v, reconstruction_error, metropolis,
     log_pseudolikelihood, log_pseudolikelihood_stoch, log_pseudolikelihood_sites,
-    initialize!, pcd!, ∂free_energy, zerosum!, rescale_weights!, weight_norms, aise, raise,
+    initialize!, train!, PCD, ∂free_energy, zerosum!, rescale_weights!, weight_norms, aise, raise,
     ∂regularize!, CompositeRegularizer, StandardizedParametersRegularizer, L2FieldsRegularizer,
     L1WeightsRegularizer, L2WeightsRegularizer, L2L1WeightsRegularizer
 
@@ -163,7 +163,7 @@ end
         # Default training also rescales the directly constructed model.
         jl_train = RBMs.HopfieldRBM(JLArray(g), JLArray(w))
         data = JLArray(rand((-1.0f0, 1.0f0), visible_size..., 8))
-        pcd!(jl_train, data; iters = 1, batchsize = 4)
+        train!(jl_train, data; iters = 1, batchsize = 4)
         @test all(isfinite, adapt(Array, jl_train.visible.par))
         @test all(isfinite, adapt(Array, jl_train.hidden.par))
         @test all(isfinite, adapt(Array, jl_train.w))
@@ -440,7 +440,7 @@ end
             ReLU(; θ = randn(2), γ = 1 .+ rand(2)),
             copy(w),
         ),
-        # a plain RBM as pcd! and ptt! train it: lazy zero offsets, which cannot be written
+        # a plain RBM as train! trains it: lazy zero offsets, which cannot be written
         RBMs.PlainStandardizedRBM(
             RBM(
                 Binary(; θ = randn(2)),
@@ -552,7 +552,7 @@ end
     end
 end
 
-@testset "initialize! and pcd!" begin
+@testset "initialize! and train!" begin
     data = float(bitrand(N..., 512))
     jl_data = JLArray(data)
 
@@ -562,7 +562,7 @@ end
     initialize!(rbm, data)
     @test adapt(Array, jl_rbm.visible.par) ≈ rbm.visible.par
 
-    pcd!(jl_rbm, jl_data; iters = 10, batchsize = 32, steps = 2)
+    train!(jl_rbm, jl_data, PCD(; steps = 2); iters = 10, batchsize = 32)
     @test all(isfinite, adapt(Array, jl_rbm.w))
     @test all(isfinite, adapt(Array, jl_rbm.visible.par))
     @test all(isfinite, adapt(Array, jl_rbm.hidden.par))
@@ -576,9 +576,9 @@ end
     )
     jl_standardized_data = JLArray(standardized_data)
     jl_standardized_rbm = adapt(JLArray, standardized_rbm)
-    pcd!(
-        jl_standardized_rbm, jl_standardized_data;
-        iters = 1, batchsize = 16, steps = 1,
+    train!(
+        jl_standardized_rbm, jl_standardized_data, PCD(; steps = 1);
+        iters = 1, batchsize = 16,
     )
     scale_v = adapt(Array, jl_standardized_rbm.scale_v)
     @test jl_standardized_rbm.scale_v isa JLArray
@@ -589,17 +589,17 @@ end
     @test all(isfinite, adapt(Array, jl_standardized_rbm.w))
     @test all(isfinite, adapt(Array, free_energy(jl_standardized_rbm, jl_standardized_data)))
 
-    # centered pcd! updates the offsets in place, keeping the lazy unit scales
+    # centered train! updates the offsets in place, keeping the lazy unit scales
     jl_centered_rbm = adapt(JLArray, CenteredRBM(BinaryRBM(zeros(Float32, N...), zeros(Float32, 2), fill(0.1f0, N..., 2))))
-    pcd!(jl_centered_rbm, jl_standardized_data; iters = 2, batchsize = 16)
+    train!(jl_centered_rbm, jl_standardized_data; iters = 2, batchsize = 16)
     @test jl_centered_rbm isa CenteredRBM
     @test adapt(Array, jl_centered_rbm.offset_v) ≈ dropdims(mean(standardized_data; dims = 3); dims = 3)
     @test all(isfinite, adapt(Array, jl_centered_rbm.w))
 
     wts = JLArray(vcat(fill(1.0, 256), fill(2.0, 256)))
-    pcd!(
-        jl_rbm, jl_data;
-        wts, iters = 2, batchsize = 32, steps = 0,
+    train!(
+        jl_rbm, jl_data, PCD(; steps = 0);
+        wts, iters = 2, batchsize = 32,
     )
     @test all(isfinite, adapt(Array, jl_rbm.w))
     @test all(isfinite, adapt(Array, jl_rbm.visible.par))
@@ -647,19 +647,21 @@ end
     @test all(isfinite, adapt(Array, R))
 end
 
-@testset "ptt! with $(nameof(typeof(visible))) visible and $(nameof(typeof(hidden))) hidden layers, standardized = $standardized" for visible in (Binary(; θ = randn(N...)), PottsGumbel(; θ = randn(Q, N...))), hidden in (Binary(; θ = randn(2)), xReLU(; θ = randn(2), γ = 1 .+ rand(2), Δ = randn(2), ξ = randn(2))), standardized in (false, true)
+@testset "PTT with $(nameof(typeof(visible))) visible and $(nameof(typeof(hidden))) hidden layers, standardized = $standardized" for visible in (Binary(; θ = randn(N...)), PottsGumbel(; θ = randn(Q, N...))), hidden in (Binary(; θ = randn(2)), xReLU(; θ = randn(2), γ = 1 .+ rand(2), Δ = randn(2), ξ = randn(2))), standardized in (false, true)
     rbm = RBM(visible, hidden, randn(size(visible)..., 2) / 3)
     data = sample_from_inputs(rbm.visible, zeros(size(rbm.visible)..., 64))
     standardized && (rbm = StandardizedRBM(rbm))
     jl_rbm = adapt(JLArray, rbm)
     jl_data = adapt(JLArray, data)
-    ladder = RBMs.TrajectoryLadder(jl_rbm; nchains = 16, nreservoir = 64, nfree = 8, anneal = 5, check = 100)
+    method = RBMs.PTT(; anneal = 5, check = 100)
+    ladder = RBMs.init_sampler(method, jl_rbm, 16; nreservoir = 64, nfree = 8)
     @test ladder.chains isa JLArray
     @test ladder.samples isa JLArray
     @test ladder.free isa JLArray
     @test isfinite(ladder.drift.z) && ladder.drift.steps == 100 # the equilibrium check ran on device arrays
     free₀ = copy(ladder.free)
-    RBMs.ptt!(jl_rbm, jl_data; ladder, iters = 10, batchsize = 16, optim = RBMs.CossimDescent(0.1, 1.0), check = 100)
+    state = train!(jl_rbm, jl_data, method; sampler = ladder, iters = 10, batchsize = 16, optim = RBMs.CossimDescent(0.1, 1.0))
+    @test state.sampler === ladder
     @test all(isfinite, adapt(Array, jl_rbm.w))
     @test adapt(Array, ladder.free) != adapt(Array, free₀) # the free chains were sampled
     @test ladder.drift.steps == 1000 # the final check

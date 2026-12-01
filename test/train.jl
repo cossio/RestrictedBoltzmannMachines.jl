@@ -14,7 +14,7 @@ using Random: seed!
 using LogExpFunctions: softmax
 using Optimisers: Adam, Descent
 using RestrictedBoltzmannMachines: RBM, BinaryRBM, Binary, Spin, Potts, Gaussian,
-    pcd!, initialize!, free_energy, log_likelihood,
+    train!, PCD, initialize!, free_energy, log_likelihood,
     collect_states, mean_h_from_v, generate_sequences, onehot_encode,
     standardize, unstandardize, weight_norms,
     CenteredRBM, StandardizedRBM
@@ -50,7 +50,7 @@ end
 plain_rbm(rbm::RBM) = rbm
 plain_rbm(rbm::StandardizedRBM) = unstandardize(rbm)
 
-#= Trains `rbm` in place with `pcd!` and returns a plain `RBM` whose parameters are
+#= Trains `rbm` in place with `train!` and returns a plain `RBM` whose parameters are
 the average of the (equivalent plain RBM) iterates over the last `tail` updates.
 
 With a constant learning rate the final iterate of stochastic training jitters around
@@ -63,8 +63,8 @@ output of `shuffle`) was enough to push seeded cases over their thresholds. The 
 average is a far less noisy estimate of the stationary point, provided training has
 converged before the tail starts: with Adam(1e-3) the binary and Potts cases below
 are still drifting at 5000 updates, hence 10000. The gauge assertions below are
-still made on the trained `rbm` itself, since they concern `pcd!`. =#
-function pcd_averaged!(rbm, data; iters::Int, tail::Int = iters ÷ 5, kwargs...)
+still made on the trained `rbm` itself, since they concern `train!`. =#
+function pcd_averaged!(rbm, data; iters::Int, steps::Int, tail::Int = iters ÷ 5, kwargs...)
     avg = nothing
     n = 0
     function callback(; rbm, iter, _...)
@@ -80,7 +80,7 @@ function pcd_averaged!(rbm, data; iters::Int, tail::Int = iters ÷ 5, kwargs...)
         n += 1
         return nothing
     end
-    pcd!(rbm, data; iters, kwargs..., callback)
+    train!(rbm, data, PCD(; steps); iters, kwargs..., callback)
     avg.visible.par ./= n
     avg.hidden.par ./= n
     avg.w ./= n
@@ -134,7 +134,7 @@ end
     rbm = BinaryRBM(3, 5)
     initialize!(rbm, data)
     ll_init = mean(log_likelihood(rbm, data))
-    pcd!(rbm, data; batchsize = 32, iters = 5000, steps = 5, optim = Adam(1.0e-3))
+    train!(rbm, data, PCD(; steps = 5); batchsize = 32, iters = 5000, optim = Adam(1.0e-3))
     ll_trained = mean(log_likelihood(rbm, data))
     @test ll_trained > ll_init
 
@@ -212,7 +212,7 @@ end
 end
 
 @testset "pcd potts learns visible fields" begin
-    #= pcd! with zerosum=true (the default) must still learn the Potts visible
+    #= train! with zerosum=true (the default) must still learn the Potts visible
     fields: the zerosum projection of the gradient must not discard them. The
     moment-matching tests above are insensitive to this because initialize!
     already sets the fields near their maximum-likelihood values. Here training
@@ -221,7 +221,7 @@ end
     seed!(69)
     data = potts_dataset()
     rbm = RBM(Potts((3, 2)), Binary((3,)), zeros(3, 2, 3))
-    pcd!(rbm, data; batchsize = 32, iters = 100, steps = 5, optim = Descent(1.0e-2))
+    train!(rbm, data, PCD(; steps = 5); batchsize = 32, iters = 100, optim = Descent(1.0e-2))
     @test norm(rbm.visible.θ) > 1.0e-3
     # while staying in the zerosum gauge
     @test norm(mean(rbm.visible.θ; dims = 1)) < 1.0e-10

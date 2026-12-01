@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file. The format 
 
 ## Unreleased
 
+- **Breaking**: `train!(rbm, data, method; ...)` replaces `pcd!` and `ptt!`, with the
+  training method as an argument: `PCD(; steps)` (the default), `PTT(; ...)`, or the new
+  `CD(; steps)`, Contrastive Divergence. It returns a `TrainingState` (the method, its
+  sampler, the optimiser state and the parameters) in place of `(state, ps)`, and
+  `train!(rbm, data, state; ...)` continues that run. To migrate:
+  - `pcd!(rbm, data; steps, kwargs...)` becomes `train!(rbm, data, PCD(; steps); kwargs...)`.
+  - The `vm` and `ladder` keywords are now `sampler`. In place of the `state` keyword,
+    pass the `TrainingState` of the previous run as third argument.
+  - `ptt!(rbm, data; ladder, kwargs...)` becomes
+    `train!(rbm, data, method; sampler = ladder, kwargs...)`, with `method = PTT(; ...)`
+    and `ladder = init_sampler(method, rbm, nchains; nreservoir, nfree)`. `PTT` takes the
+    settings `steps`, `sweeps`, `α`, `αmin`, `anneal`, `check` and `final_check`, which
+    `ptt!` and `TrajectoryLadder` no longer do. `freeze!(ladder; steps, check)` becomes
+    `freeze!(method, ladder; check)`.
+  - Callbacks are called as `callback(; rbm, state, iter, vd, wd, ∂, vm)`, where `state`
+    is the `TrainingState`, in place of the keywords `optim`, `state`, `ps` and `ladder`.
+
+  A new training method subtypes `AbstractTrainingMethod` and implements `init_sampler`
+  and `negative_samples!`.
+
 ## 8.0.0
 
 - Fix loss of accuracy in the conditional means and variances of `ReLU` and dReLU-family

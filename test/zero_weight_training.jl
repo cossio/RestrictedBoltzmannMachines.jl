@@ -5,7 +5,7 @@ using FillArrays: Ones, Trues
 import Optimisers
 import RestrictedBoltzmannMachines as RBMs
 using RestrictedBoltzmannMachines: RBM, Binary, Gaussian, BinaryRBM,
-    CenteredRBM, StandardizedRBM, standardize, pcd!, initialize!
+    CenteredRBM, StandardizedRBM, standardize, train!, PCD, initialize!
 
 struct CountingDescent{T, R} <: Optimisers.AbstractRule
     eta::T
@@ -66,7 +66,7 @@ all_finite(rbm) = all(x -> all(isfinite, x), values(model_state(rbm)))
         @test_throws AssertionError RBMs.validate_wts(bad_wts)
         rbm = base_rbm()
         before = model_state(rbm)
-        @test_throws AssertionError pcd!(
+        @test_throws AssertionError train!(
             rbm, data;
             wts = bad_wts, batchsize = 1, iters = 0,
             zerosum = false, rescale = false,
@@ -76,7 +76,7 @@ all_finite(rbm) = all(x -> all(isfinite, x), values(model_state(rbm)))
     # non-real weights are rejected by the signatures (TypeError for the
     # keyword annotation, MethodError for positional dispatch)
     @test_throws MethodError RBMs.validate_wts(ComplexF64[1, 1])
-    @test_throws TypeError pcd!(
+    @test_throws TypeError train!(
         base_rbm(), data;
         wts = ComplexF64[1, 1], batchsize = 1, iters = 0,
         zerosum = false, rescale = false,
@@ -119,12 +119,12 @@ end
     empty_rbm = base_rbm()
     before = model_state(empty_rbm)
     moments = RBMs.moments_from_samples(empty_rbm.visible, [0.0 1.0; 1.0 0.0])
-    @test_throws ArgumentError pcd!(
+    @test_throws ArgumentError train!(
         empty_rbm, zeros(2, 0);
         moments, batchsize = 1, iters = 0, zerosum = false, rescale = false,
     )
     @test model_state(empty_rbm) == before
-    @test_throws DimensionMismatch pcd!(
+    @test_throws DimensionMismatch train!(
         base_rbm(), zeros(2, 3);
         wts = [1.0, 1.0], moments,
         batchsize = 1, iters = 0, zerosum = false, rescale = false,
@@ -134,9 +134,9 @@ end
     # performing zero training iterations
     rbm = base_rbm()
     updates = Ref(0)
-    pcd!(
-        rbm, [0.0 1.0 1.0; 1.0 0.0 1.0];
-        batchsize = 5, iters = 2, steps = 1,
+    train!(
+        rbm, [0.0 1.0 1.0; 1.0 0.0 1.0], PCD(; steps = 1);
+        batchsize = 5, iters = 2,
         optim = CountingDescent(0.01, updates),
         zerosum = false, rescale = false,
     )
@@ -148,7 +148,7 @@ end
     rbm = base_rbm()
     data = [0.0 1.0; 1.0 0.0]
     moments = RBMs.moments_from_samples(rbm.visible, data)
-    pcd!(rbm, data; batchsize = 2, iters = 1, moments, zerosum = false, rescale = false)
+    train!(rbm, data; batchsize = 2, iters = 1, moments, zerosum = false, rescale = false)
     @test all_finite(rbm)
 end
 
@@ -236,9 +236,9 @@ function check_all_zero_pcd(kind)
     updates = Ref(0)
     callbacks = Ref(0)
 
-    @test_throws AssertionError pcd!(
-        rbm, data;
-        wts, batchsize = 2, iters = 1, steps = 1,
+    @test_throws AssertionError train!(
+        rbm, data, PCD(; steps = 1);
+        wts, batchsize = 2, iters = 1,
         optim = CountingDescent(0.01, updates),
         callback = (; kwargs...) -> (callbacks[] += 1),
     )
@@ -251,7 +251,7 @@ end
 @testset "invalid batchsize fails before mutation" begin
     rbm = mutation_sensitive_rbm(Val(:plain))
     before = model_state(rbm)
-    @test_throws ArgumentError pcd!(rbm, [0.0 1.0; 1.0 0.0]; batchsize = 0)
+    @test_throws ArgumentError train!(rbm, [0.0 1.0; 1.0 0.0]; batchsize = 0)
     @test model_state(rbm) == before
 end
 

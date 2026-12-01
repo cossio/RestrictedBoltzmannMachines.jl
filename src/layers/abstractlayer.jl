@@ -276,7 +276,7 @@ Empirical moments of `data`, batch-averaged with weights `wts`. Each layer
 defines which moments it computes (see the docstrings of its specific
 methods); generally they are the sufficient statistics of the layer
 distribution, which do not depend on the layer parameters, so they can be
-computed once from a dataset and reused as the parameters change (see `pcd!`).
+computed once from a dataset and reused as the parameters change (see `train!`).
 The first axis indexes the moment and the remaining axes are `size(layer)`
 (batch dimensions of `data` are averaged over). The number of moments need
 not match the number of parameters (e.g. `nsReLU` uses the 4-slot dReLU
