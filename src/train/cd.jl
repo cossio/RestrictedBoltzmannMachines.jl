@@ -1,9 +1,8 @@
 """
     CD(; steps = 1)
 
-Contrastive Divergence, for [`train!`](@ref): every update starts the chains of the
-negative phase at its mini-batch, and runs `steps` Gibbs steps. It keeps nothing between
-updates, so its sampler is `nothing`.
+Contrastive Divergence: every update starts the chains at its mini-batch and runs `steps`
+Gibbs steps. It has no sampler.
 """
 Base.@kwdef struct CD <: AbstractTrainingMethod
     steps::Int = 1

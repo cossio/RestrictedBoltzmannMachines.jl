@@ -4,35 +4,25 @@ All notable changes to this project will be documented in this file. The format 
 
 ## Unreleased
 
-- **Breaking**: a single function, `train!`, replaces `pcd!` and `ptt!`. The training
-  method is an argument, `train!(rbm, data, method; ...)`: `PCD(; steps)` (the default),
-  `PTT(; ...)`, or the new `CD(; steps)`, Contrastive Divergence. As a rule of
-  Optimisers.jl, a method only describes what to do: what it remembers between updates is
-  its sampler (the chains of `PCD`, the `TrajectoryLadder` of `PTT`), built by
-  `init_sampler`. `train!` returns a `TrainingState`, with the method, its sampler, the
-  optimiser state and the parameters, in place of `(state, ps)`;
+- **Breaking**: `train!(rbm, data, method; ...)` replaces `pcd!` and `ptt!`, with the
+  training method as an argument: `PCD(; steps)` (the default), `PTT(; ...)`, or the new
+  `CD(; steps)`, Contrastive Divergence. It returns a `TrainingState` (the method, its
+  sampler, the optimiser state and the parameters) in place of `(state, ps)`, and
   `train!(rbm, data, state; ...)` continues that run. To migrate:
-  - `pcd!(rbm, data; steps = 10, kwargs...)` becomes
-    `train!(rbm, data, PCD(; steps = 10); kwargs...)`, and `pcd!(rbm, data; kwargs...)`
-    becomes `train!(rbm, data; kwargs...)`.
-  - The `vm` keyword is now `sampler`. In place of the `state` keyword, pass the
-    `TrainingState` of the previous run as third argument.
+  - `pcd!(rbm, data; steps, kwargs...)` becomes `train!(rbm, data, PCD(; steps); kwargs...)`.
+  - The `vm` and `ladder` keywords are now `sampler`. In place of the `state` keyword,
+    pass the `TrainingState` of the previous run as third argument.
   - `ptt!(rbm, data; ladder, kwargs...)` becomes
     `train!(rbm, data, method; sampler = ladder, kwargs...)`, with `method = PTT(; ...)`
-    and `ladder = init_sampler(method, rbm, nchains; nreservoir, nfree)`. The settings
-    `steps`, `sweeps`, `α`, `αmin`, `anneal`, `check` and `final_check` of `ptt!` and of
-    the `TrajectoryLadder` constructor now belong to `PTT(; ...)`: the ladder no longer has
-    the fields `sweeps`, `α` and `αmin`, and is built by
-    `TrajectoryLadder(method, rbm; nchains, nreservoir, nfree)`.
-    `freeze!(ladder; steps, check)` becomes `freeze!(method, ladder; check)`. The learning
-    rate halvings are counted in `ladder.halvings`.
-  - Callbacks are called as `callback(; rbm, state, iter, vd, wd, ∂, vm)`, with the
-    `TrainingState` as `state`: the optimiser state is `state.optimiser`, the parameters
-    `state.ps`, and the ladder `state.sampler`, in place of the keywords `optim`, `state`,
-    `ps` and `ladder`.
+    and `ladder = init_sampler(method, rbm, nchains; nreservoir, nfree)`. `PTT` takes the
+    settings `steps`, `sweeps`, `α`, `αmin`, `anneal`, `check` and `final_check`, which
+    `ptt!` and `TrajectoryLadder` no longer do. `freeze!(ladder; steps, check)` becomes
+    `freeze!(method, ladder; check)`.
+  - Callbacks are called as `callback(; rbm, state, iter, vd, wd, ∂, vm)`, where `state`
+    is the `TrainingState`, in place of the keywords `optim`, `state`, `ps` and `ladder`.
 
-  A new training method is a subtype of `AbstractTrainingMethod` that implements
-  `init_sampler` and `negative_samples!`.
+  A new training method subtypes `AbstractTrainingMethod` and implements `init_sampler`
+  and `negative_samples!`.
 
 ## 8.0.0
 

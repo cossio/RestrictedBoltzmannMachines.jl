@@ -4,17 +4,16 @@ CurrentModule = RestrictedBoltzmannMachines
 
 # [Training RBMs with `train!`](@id training)
 
-[`train!`](@ref) trains every model of this package: a plain `RBM`, or a `StandardizedRBM`
-(stdRBM), including a `CenteredRBM`. It takes the training method as an argument:
+[`train!`](@ref) trains a plain `RBM` or a `StandardizedRBM` (stdRBM), including a
+`CenteredRBM`, with the training method given as an argument:
 
 - [`CD`](@ref), Contrastive Divergence,
 - [`PCD`](@ref), Persistent Contrastive Divergence (the default),
 - [`PTT`](@ref), equilibrium training by Parallel Trajectory Tempering.
 
-There is a single training loop. The methods differ only in how they sample the model for
-the negative phase of the gradient, and a plain `RBM` is trained as the equivalent stdRBM
-whose offsets and scales are fixed to zero and one, so the extra stdRBM steps below reduce
-to nothing for it.
+There is a single training loop: a plain `RBM` is trained as the equivalent stdRBM whose
+offsets and scales are fixed to zero and one, so the extra stdRBM steps below reduce to
+nothing for it.
 
 Unbiased Contrastive Divergence (`ucd!`) for binary-binary RBMs lives in a
 separate package, [ucdRBMs.jl](https://github.com/cossio/ucdRBMs.jl).
@@ -51,42 +50,34 @@ At each training iteration, [`train!`](@ref):
 
 ### Training methods
 
-A method is a plain description of how to sample the model, such as `PCD(; steps = 10)`. It
-holds no state:
+A method describes how to sample the model, and holds no state:
 
-- [`CD`](@ref)`(; steps = 1)` starts the chains at the mini-batch at every update, and
-  runs `steps` Gibbs steps.
-- [`PCD`](@ref)`(; steps = 1)` keeps persistent chains (fantasy particles) across updates,
-  each of which runs `steps` Gibbs steps.
+- [`CD`](@ref)`(; steps = 1)` restarts the chains at the mini-batch at every update.
+- [`PCD`](@ref)`(; steps = 1)` keeps persistent chains (fantasy particles) across updates.
 - [`PTT`](@ref) keeps the persistent chains at equilibrium: see
   [Equilibrium training with `PTT`](@ref ptt_training).
 
-Methods follow the design of the rules of `Optimisers.jl`: what a method remembers between
-updates is its *sampler*, built by [`init_sampler`](@ref) as `Optimisers.init` builds the
-state of a rule, and advanced by [`negative_samples!`](@ref) as `Optimisers.apply!` does.
-The sampler of `PCD` is the array of chains, that of `PTT` its
-[`TrajectoryLadder`](@ref), and `CD` has none. These two functions are all that a new
-method implements.
+What a method remembers between updates is its *sampler*: the chains of `PCD`, the
+[`TrajectoryLadder`](@ref) of `PTT`. As with the rules of `Optimisers.jl`, a new method
+only implements [`init_sampler`](@ref) and [`negative_samples!`](@ref).
 
 ### The training state
 
-`train!` returns a [`TrainingState`](@ref), with four parts: the `method`, its `sampler`,
-the state of the `optimiser`, and the parameters `ps` that it updates. Given the state
-instead of a method, `train!` continues that run:
+`train!` returns a [`TrainingState`](@ref): the `method`, its `sampler`, the `optimiser`
+state and the parameters `ps`. Given the state instead of a method, `train!` continues the
+run:
 
 ```julia
 state = train!(rbm, data, PCD(; steps = 10); iters = 1000, batchsize = 64)
-train!(rbm, data, state; iters = 1000, batchsize = 64) # 1000 more updates, with the same chains and optimiser
+train!(rbm, data, state; iters = 1000, batchsize = 64) # 1000 more updates
 ```
 
-Given a method, `train!` starts a new run, with as many chains as the mini-batch. The
-keywords `optim`, `ps` and `sampler` choose otherwise:
+A new run takes the keywords `optim`, `ps` and `sampler`:
 
 ```julia
 train!(rbm, data, PCD(); optim = Adam(1e-4), ps = (; w = rbm.w))  # optimize the weights only
 train!(rbm, data, PCD(); sampler = init_sampler(PCD(), rbm, 1000)) # 1000 chains
-train!(rbm, data, PCD(); sampler = chains)                         # these chains
-train!(rbm, data, state.method; state.sampler, optim = Adam(1e-4)) # the chains of a run, with a new optimiser
+train!(rbm, data, state.method; state.sampler, optim = Adam(1e-4)) # same chains, new optimiser
 ```
 
 ### Important arguments for `train!(rbm, data, method; ...)`
@@ -108,8 +99,8 @@ train!(rbm, data, state.method; state.sampler, optim = Adam(1e-4)) # the chains 
   - `rescale` (weight normalization, mainly relevant for continuous hidden units).
 - Monitoring:
   - `callback`: called at every update as `callback(; rbm, state, iter, vd, wd, ∂, vm)`,
-    where `vd` and `wd` are the current mini-batch and its weights (lazy uniform weights
-    if `wts` was not given), `∂` the gradient, and `vm` the samples of the model. Define
+    where `wd` are the weights of the current mini-batch (lazy uniform weights if `wts`
+    was not given) and `∂` the gradient. Define
     callbacks with a trailing `_...` slurp (e.g. `callback(; rbm, iter, _...) = ...`) to
     stay robust if more keywords are added.
 
@@ -207,9 +198,7 @@ log_likelihood(ladder, data) # with the partition function estimated by the ladd
 ladder.samples # equilibrium samples of the trained model
 ```
 
-The settings of the algorithm belong to the method, `PTT(; steps, sweeps, α, αmin, anneal,
-check, final_check)`, and what it learns along training to its sampler, the
-[`TrajectoryLadder`](@ref), which holds the checkpoints and the persistent chains:
+The [`TrajectoryLadder`](@ref) holds the checkpoints and the persistent chains:
 
 1. It starts from the independent-site model obtained by setting the weights to zero,
    which is sampled exactly and has a known partition function, and builds checkpoints

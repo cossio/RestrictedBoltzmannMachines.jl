@@ -1,10 +1,8 @@
 """
     PCD(; steps = 1)
 
-Persistent Contrastive Divergence, for [`train!`](@ref): the chains of the negative phase
-persist across updates, each of which runs `steps` Gibbs steps. Its sampler is the array of
-chains, of size `(size(rbm.visible)..., nchains)`, initially sampled from the visible layer
-with zero inputs.
+Persistent Contrastive Divergence: the chains persist across updates, each of which runs
+`steps` Gibbs steps. Its sampler is the array of chains.
 """
 Base.@kwdef struct PCD <: AbstractTrainingMethod
     steps::Int = 1
