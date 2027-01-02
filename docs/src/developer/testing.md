@@ -40,7 +40,3 @@ GitHub release, and a follow-up PR bumps `Project.toml` to the next `-DEV`
 version with a fresh `## Unreleased` section. Post the trigger phrase only in
 that commit comment: the bot matches it in any issue or PR comment, even inside
 backticks.
-
-The authoritative step-by-step procedure lives in the `register-new-version`
-skill (`.claude/skills/register-new-version/SKILL.md`, mirrored for Codex at
-`.agents/skills/register-new-version/SKILL.md`).
