@@ -109,9 +109,11 @@ CUDA.jl, and HDF5 persistence. It requires Julia 1.12 or later.
   minor, and bug fixes bump patch. Suggest one version with a brief explanation,
   but always leave the final decision to the user and wait for explicit
   confirmation before making release changes.
-- Use `$register-new-version` for release, registration, tagging, or publishing
-  tasks. The shared workflow lives at
-  `.claude/skills/register-new-version/SKILL.md` and is exposed to Codex at
-  `.agents/skills/register-new-version/SKILL.md`. It covers the release commit,
-  triggering Registrator directly on that commit, and monitoring the General
-  registry PR.
+- Follow `docs/src/developer/testing.md` for the release procedure. In addition:
+  - Before suggesting a version, check `## Unreleased` against the full diff since
+    the last release tag, and propose fixes for missing or wrong entries.
+  - If the release landed through a PR, comment on its merge commit.
+  - If the General registry PR fails, fix `master` at the same version and post the
+    registration comment again on the new commit.
+  - Once the tag exists, open the next `-DEV` PR without being asked. Before starting
+    a release, check that the previous cycle's `-DEV` PR was merged.

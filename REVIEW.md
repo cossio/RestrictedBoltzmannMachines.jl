@@ -82,8 +82,8 @@ found is a Nit, lead the summary with "No blocking issues."
 
 ## Agent-instruction files
 
-When the diff touches CLAUDE.md, AGENTS.md, REVIEW.md, or anything under
-`.agents/` or `.claude/`, also review those files for: contradictions with
+When the diff touches CLAUDE.md, AGENTS.md, REVIEW.md, or any agent skill
+or agent settings, also review those files for: contradictions with
 each other or with the actual repository (spot-check commands, paths, and
 factual claims against the code); substantial redundancy that can drift
 apart; context bloat (content that does not earn its place); and skill
